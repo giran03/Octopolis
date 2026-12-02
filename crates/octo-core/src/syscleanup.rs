@@ -91,10 +91,14 @@ fn profile_subdirs(root: Option<PathBuf>, subs: &[&str]) -> Vec<PathBuf> {
     let Some(root) = root else { return Vec::new() };
     let Ok(read) = std::fs::read_dir(&root) else { return Vec::new() };
     let mut out = Vec::new();
-    for profile in read.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+    for profile in read.flatten().map(|e| e.path()) {
+        let Ok(pmeta) = std::fs::symlink_metadata(&profile) else { continue };
+        if !pmeta.is_dir() || is_link(&pmeta) {
+            continue;
+        }
         for sub in subs {
             let dir = profile.join(sub);
-            if dir.is_dir() {
+            if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
                 out.push(dir);
             }
         }
@@ -352,7 +356,7 @@ fn run_pass(cat: &Category, dirs: &Dirs, delete: bool, cancel: &CancelToken) -> 
     let mut tally = Tally::default();
     let mut folders = Vec::new();
     for root in (cat.resolve)(dirs) {
-        if !is_safe_root(&root) || !root.is_dir() {
+        if !is_safe_root(&root) || !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
             continue;
         }
         tally.add(walk(&root, &pass, true));
@@ -395,7 +399,21 @@ pub fn measure(ids: &[String], dirs: &Dirs, cancel: &CancelToken) -> u64 {
 /// PowerShell for the given admin categories, to run elevated. Built only from the catalog.
 pub fn admin_script(ids: &[String], dirs: &Dirs) -> String {
     let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
-    let mut lines = vec!["$ErrorActionPreference = 'SilentlyContinue'".to_string()];
+    let mut lines = vec![
+        "$ErrorActionPreference = 'SilentlyContinue'".to_string(),
+        "function Remove-SafeTree([string]$p, [datetime]$cutoff) {".to_string(),
+        "  $item = Get-Item -LiteralPath $p -Force".to_string(),
+        "  if (-not $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }".to_string(),
+        "  if ($item.PSIsContainer) {".to_string(),
+        "    foreach ($c in Get-ChildItem -LiteralPath $p -Force) { Remove-SafeTree $c.FullName $cutoff }".to_string(),
+        "    if ($cutoff -eq [datetime]::MinValue -or $item.LastWriteTime -lt $cutoff) {".to_string(),
+        "      if (-not (Get-ChildItem -LiteralPath $p -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $p -Force }".to_string(),
+        "    }".to_string(),
+        "  } elseif ($cutoff -eq [datetime]::MinValue -or $item.LastWriteTime -lt $cutoff) {".to_string(),
+        "    Remove-Item -LiteralPath $p -Force".to_string(),
+        "  }".to_string(),
+        "}".to_string(),
+    ];
     for id in ids {
         if id == "component-store" {
             lines.push("Dism.exe /Online /Cleanup-Image /StartComponentCleanup | Out-Null".into());
@@ -405,11 +423,11 @@ pub fn admin_script(ids: &[String], dirs: &Dirs) -> String {
         if id.as_str() == "windows-update" {
             lines.push("Stop-Service -Name wuauserv, bits -Force".into());
         }
-        for root in (cat.resolve)(dirs).into_iter().filter(|r| is_safe_root(r) && r.is_dir()) {
+        for root in (cat.resolve)(dirs).into_iter().filter(|r| is_safe_root(r) && std::fs::symlink_metadata(r).is_ok_and(|m| m.is_dir() && !is_link(&m))) {
             let target = quote(&root);
             let line = match cat.filter {
-                None if cat.min_age.is_zero() => format!("Get-ChildItem -LiteralPath {target} -Force | Remove-Item -Recurse -Force"),
-                None => format!("Get-ChildItem -LiteralPath {target} -Force | Where-Object {{ $_.LastWriteTime -lt (Get-Date).AddSeconds(-{}) }} | Remove-Item -Recurse -Force", cat.min_age.as_secs()),
+                None if cat.min_age.is_zero() => format!("foreach ($c in Get-ChildItem -LiteralPath {target} -Force) {{ Remove-SafeTree $c.FullName ([datetime]::MinValue) }}"),
+                None => format!("$cut = (Get-Date).AddSeconds(-{}); foreach ($c in Get-ChildItem -LiteralPath {target} -Force) {{ Remove-SafeTree $c.FullName $cut }}", cat.min_age.as_secs()),
                 Some(_) => {
                     // Name filters are rechecked here from the same fixed patterns.
                     let pattern = match id.as_str() {
@@ -417,7 +435,7 @@ pub fn admin_script(ids: &[String], dirs: &Dirs) -> String {
                         _ => "*.log','*.cab",
                     };
                     let age = cat.min_age.as_secs();
-                    format!("Get-ChildItem -LiteralPath {target} -File -Force -Include '{pattern}' | Where-Object {{ $_.LastWriteTime -lt (Get-Date).AddSeconds(-{age}) }} | Remove-Item -Force")
+                    format!("Get-ChildItem -LiteralPath {target} -File -Force -Include '{pattern}' | Where-Object {{ -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.LastWriteTime -lt (Get-Date).AddSeconds(-{age}) }} | Remove-Item -Force")
                 }
             };
             lines.push(line);

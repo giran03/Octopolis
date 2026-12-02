@@ -93,7 +93,7 @@ mod imp {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW,
-        HBITMAP, HGDIOBJ,
+        HBITMAP, HDC, HGDIOBJ,
     };
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -106,16 +106,6 @@ mod imp {
 
     use super::bgra_to_png;
     use crate::error::{Error, Result};
-
-    struct Com(bool);
-    impl Drop for Com {
-        fn drop(&mut self) {
-            if self.0 {
-                // SAFETY: balances the successful CoInitializeEx on this thread.
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
 
     /// The shell answers "not yet available" while it is busy (many requests at once, a drive waking up).
     const E_PENDING: i32 = 0x8000_000Au32 as i32;
@@ -155,6 +145,55 @@ mod imp {
         result
     }
 
+    /// Initializes COM STA for the lifetime of the guard (e.g. a dedicated thumbnail worker thread).
+    pub struct StaApartment(bool);
+
+    impl StaApartment {
+        pub fn enter() -> Self {
+            // SAFETY: thread-local COM apartment init; balanced by `Drop`.
+            Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+        }
+    }
+
+    impl Drop for StaApartment {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: matches a successful CoInitializeEx on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct OwnedIcon(HICON);
+    impl Drop for OwnedIcon {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: owned HICON from PrivateExtractIconsW / SHGetFileInfoW.
+                let _ = unsafe { DestroyIcon(self.0) };
+            }
+        }
+    }
+
+    struct OwnedBitmap(HBITMAP);
+    impl Drop for OwnedBitmap {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: owned HBITMAP from GetIconInfo / GetImage.
+                let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
+            }
+        }
+    }
+
+    struct OwnedDc(HDC);
+    impl Drop for OwnedDc {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: owned memory DC from CreateCompatibleDC.
+                let _ = unsafe { DeleteDC(self.0) };
+            }
+        }
+    }
+
     /// The full path of a system file, as the fixed-size wide string the icon functions take.
     fn system_file(dll: &str) -> [u16; 260] {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -184,10 +223,8 @@ mod imp {
         if got == 0 || got == u32::MAX || icons[0].is_invalid() {
             return Err(Error::io(&name, std::io::Error::other("that icon does not exist")));
         }
-        let png = hicon_to_png(icons[0]);
-        // SAFETY: the icon was created for us by PrivateExtractIconsW.
-        let _ = unsafe { DestroyIcon(icons[0]) };
-        png.ok_or_else(|| Error::io(&name, std::io::Error::other("could not read the icon")))
+        let _icon = OwnedIcon(icons[0]);
+        hicon_to_png(icons[0]).ok_or_else(|| Error::io(&name, std::io::Error::other("could not read the icon")))
     }
 
     /// The icon `SHGetFileInfo` reports for a path, as PNG. `None` when it cannot be read.
@@ -205,44 +242,32 @@ mod imp {
         if got == 0 || info.hIcon.is_invalid() {
             return None;
         }
-        let png = hicon_to_png(info.hIcon);
-        // SAFETY: the icon was created for us by SHGetFileInfoW.
-        let _ = unsafe { DestroyIcon(info.hIcon) };
-        png
+        let _icon = OwnedIcon(info.hIcon);
+        hicon_to_png(info.hIcon)
     }
 
     fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
         let mut ii = ICONINFO::default();
         // SAFETY: `ii` is a valid out-parameter; both bitmaps are ours to delete.
         unsafe { GetIconInfo(icon, &mut ii) }.ok()?;
-        let result = (|| {
-            let (w, h, color) = read_bitmap(ii.hbmColor, false)?;
-            let mut rgba = Vec::with_capacity(color.len());
-            let has_alpha = color.chunks_exact(4).any(|p| p[3] != 0);
-            let mask = if has_alpha { None } else { Some(read_bitmap(ii.hbmMask, false)?.2) };
-            for (i, p) in color.chunks_exact(4).enumerate() {
-                let a = match &mask {
-                    None => p[3],
-                    Some(m) => if m[i * 4] == 0 { 255 } else { 0 },
-                };
-                rgba.extend_from_slice(&[p[2], p[1], p[0], a]);
-            }
-            super::rgba_to_png(&rgba, w, h).ok()
-        })();
-        // SAFETY: GetIconInfo handed us ownership of these bitmaps.
-        unsafe {
-            if !ii.hbmColor.is_invalid() {
-                let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
-            }
-            if !ii.hbmMask.is_invalid() {
-                let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
-            }
+        let _color = OwnedBitmap(ii.hbmColor);
+        let _mask = OwnedBitmap(ii.hbmMask);
+        let (w, h, color) = read_bitmap(ii.hbmColor)?;
+        let mut rgba = Vec::with_capacity(color.len());
+        let has_alpha = color.chunks_exact(4).any(|p| p[3] != 0);
+        let mask = if has_alpha { None } else { Some(read_bitmap(ii.hbmMask)?.2) };
+        for (i, p) in color.chunks_exact(4).enumerate() {
+            let a = match &mask {
+                None => p[3],
+                Some(m) => if m.get(i * 4).copied().unwrap_or(0) == 0 { 255 } else { 0 },
+            };
+            rgba.extend_from_slice(&[p[2], p[1], p[0], a]);
         }
-        result
+        super::rgba_to_png(&rgba, w, h).ok()
     }
 
     /// Top-down BGRA pixels of a bitmap, with its size.
-    fn read_bitmap(bitmap: HBITMAP, _unused: bool) -> Option<(u32, u32, Vec<u8>)> {
+    fn read_bitmap(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         let mut info = BITMAP::default();
         // SAFETY: `info` is a BITMAP of the size passed.
         let got = unsafe { GetObjectW(HGDIOBJ(bitmap.0), size_of::<BITMAP>() as i32, Some((&mut info as *mut BITMAP).cast())) };
@@ -262,20 +287,20 @@ mod imp {
             },
             ..Default::default()
         };
-        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        let mut pixels = vec![0u8; len];
         // SAFETY: the buffer holds w*h 32-bit pixels, as described by `bmi`.
-        let lines = unsafe {
-            let dc = CreateCompatibleDC(None);
-            let n = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
-            let _ = DeleteDC(dc);
-            n
-        };
+        let dc = OwnedDc(unsafe { CreateCompatibleDC(None) });
+        if dc.0.is_invalid() {
+            return None;
+        }
+        // SAFETY: `dc` is a valid memory DC and `pixels` matches `bmi`.
+        let lines = unsafe { GetDIBits(dc.0, bitmap, 0, h as u32, Some(pixels.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS) };
         (lines != 0).then_some((w as u32, h as u32, pixels))
     }
 
     fn fetch(path: &Path, size: u32, icon_only: bool) -> Result<Vec<u8>> {
-        // SAFETY: COM init on this thread; balanced by `Com::drop` when it succeeded.
-        let _com = Com(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+        let _com = StaApartment::enter();
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let fail = |e: windows::core::Error| Error::io(path, e.into());
         // SAFETY: `wide` is NUL-terminated and outlives the call.
@@ -283,45 +308,25 @@ mod imp {
         let flags = if icon_only { SIIGBF_ICONONLY } else { SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT };
         let side = size as i32;
         // SAFETY: valid COM interface; we own and delete the returned bitmap.
-        let bitmap = unsafe { factory.GetImage(SIZE { cx: side, cy: side }, flags) }.map_err(fail)?;
-        let result = encode(bitmap).map_err(|e| Error::io(path, e));
-        // SAFETY: the bitmap was returned to us by GetImage.
-        let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
-        result
-    }
-
-    fn encode(bitmap: HBITMAP) -> std::io::Result<Vec<u8>> {
+        let bitmap = OwnedBitmap(unsafe { factory.GetImage(SIZE { cx: side, cy: side }, flags) }.map_err(fail)?);
+        let (_, _, pixels) = read_bitmap(bitmap.0).ok_or_else(|| Error::io(path, std::io::Error::other("could not read the shell image")))?;
         let mut info = BITMAP::default();
-        // SAFETY: `info` is a BITMAP of the size passed.
-        let got = unsafe { GetObjectW(HGDIOBJ(bitmap.0), size_of::<BITMAP>() as i32, Some((&mut info as *mut BITMAP).cast())) };
-        if got == 0 || info.bmWidth <= 0 || info.bmHeight == 0 {
-            return Err(std::io::Error::other("the shell returned an empty image"));
-        }
-        let (w, h) = (info.bmWidth, info.bmHeight.abs());
-        let mut bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // negative: top-down rows
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
-        // SAFETY: the buffer holds w*h 32-bit pixels, as described by `bmi`.
-        let lines = unsafe {
-            let dc = CreateCompatibleDC(None);
-            let n = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
-            let _ = DeleteDC(dc);
-            n
-        };
-        if lines == 0 {
-            return Err(std::io::Error::other("could not read the shell image"));
-        }
-        bgra_to_png(&pixels, w as u32, h as u32)
+        // SAFETY: `bitmap` is a valid HBITMAP.
+        unsafe { GetObjectW(HGDIOBJ(bitmap.0.0), size_of::<BITMAP>() as i32, Some((&mut info as *mut BITMAP).cast())) };
+        bgra_to_png(&pixels, info.bmWidth as u32, info.bmHeight.abs() as u32).map_err(|e| Error::io(path, e))
+    }
+}
+
+#[cfg(windows)]
+pub use imp::StaApartment;
+
+#[cfg(not(windows))]
+pub struct StaApartment;
+
+#[cfg(not(windows))]
+impl StaApartment {
+    pub fn enter() -> Self {
+        Self
     }
 }
 

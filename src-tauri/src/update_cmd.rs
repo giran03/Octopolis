@@ -5,12 +5,13 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const USER_AGENT: &str = "octopolis-updater";
 const UPDATES_DIR: &str = "updates";
@@ -18,6 +19,8 @@ const INSTALLER_PREFIX: &str = "Octopolis_";
 const INSTALLER_SUFFIX: &str = "_x64-setup.exe";
 const SUMS_NAMES: [&str; 2] = ["SHA256SUMS", "SHA256SUMS.txt"];
 const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_REDIRECTS: u8 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -28,6 +31,8 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 /// Set while an installer is launching, so a double click cannot start two.
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// Last verified installer downloaded in this session.
+static VERIFIED_UPDATE: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,11 +141,30 @@ fn valid_sha256(s: &str) -> bool {
 
 // ---- IO ------------------------------------------------------------------
 
+fn allowed_github_host(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "api.github.com"
+            | "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_body(Some(DOWNLOAD_STALL_TIMEOUT))
         .user_agent(USER_AGENT)
+        .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .into()
 }
@@ -154,13 +178,49 @@ fn http_error(e: ureq::Error) -> String {
     }
 }
 
+fn get_following_github(agent: &ureq::Agent, url: &str, accept: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        if !allowed_github_host(&current) {
+            return Err("Refusing an update URL outside GitHub".into());
+        }
+        let req = agent.get(&current);
+        let req = if let Some(a) = accept { req.header("Accept", a) } else { req };
+        let resp = req.call().map_err(http_error)?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or("GitHub redirect missing Location header")?;
+            current = loc.to_string();
+            continue;
+        }
+        if status >= 400 {
+            return Err(match status {
+                404 => "Not found (404). Check the repository name and that a release is published".into(),
+                403 | 429 => "GitHub refused the request (rate limit). Try again later".into(),
+                code => format!("GitHub returned HTTP {code}"),
+            });
+        }
+        return Ok(resp);
+    }
+    Err("Too many redirects while contacting GitHub".into())
+}
+
 fn get_text(agent: &ureq::Agent, url: &str, accept: &str) -> Result<String, String> {
-    let mut resp = agent.get(url).header("Accept", accept).call().map_err(http_error)?;
+    let mut resp = get_following_github(agent, url, Some(accept))?;
     resp.body_mut().with_config().limit(MAX_TEXT_BYTES).read_to_string().map_err(|e| e.to_string())
 }
 
 fn updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = crate::cache_cmd::resolve_cache_dir(app)?.join(UPDATES_DIR);
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| e.to_string())?;
+    let dir = base.join(UPDATES_DIR);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -200,15 +260,20 @@ fn fetch_latest(repo: &str) -> Result<LatestRelease, String> {
 
 fn download_to(url: &str, part: &Path) -> Result<String, String> {
     let agent = agent();
-    let resp = agent.get(url).call().map_err(http_error)?;
-    let mut reader = resp.into_body().into_reader();
+    let mut resp = get_following_github(&agent, url, None)?;
+    let mut reader = resp.body_mut().with_config().limit(MAX_INSTALLER_BYTES).reader();
     let mut file = File::create(part).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
     loop {
         let n = reader.read(&mut buf).map_err(|e| format!("Download interrupted: {e}"))?;
         if n == 0 {
             break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_INSTALLER_BYTES {
+            return Err("Installer download exceeded maximum allowed size".into());
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
@@ -218,8 +283,8 @@ fn download_to(url: &str, part: &Path) -> Result<String, String> {
 }
 
 fn download(dir: &Path, url: &str, name: &str, sha256: &str) -> Result<PathBuf, String> {
-    if !url.starts_with("https://") {
-        return Err("Refusing a non-HTTPS download".into());
+    if !allowed_github_host(url) {
+        return Err("Refusing an update URL outside GitHub".into());
     }
     if !safe_file_name(name) {
         return Err("Invalid installer file name".into());
@@ -280,6 +345,9 @@ pub async fn update_download(app: AppHandle, url: String, name: String, sha256: 
                 let _ = fs::remove_file(entry.path());
             }
         }
+        if let Ok(canon) = path.canonicalize() {
+            *VERIFIED_UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((canon, sha256.trim().to_ascii_lowercase()));
+        }
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -294,6 +362,11 @@ pub async fn update_install(app: AppHandle, path: String, sha256: String) -> Res
         let app = app.clone();
         crate::off_main(move || {
             let file = inside_updates(&updates_dir(&app)?, Path::new(&path))?;
+            let verified = VERIFIED_UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match verified {
+                Some((vpath, vhash)) if vpath == file => verify_hash(&vhash, &sha256)?,
+                _ => return Err("No verified update from this session matches that installer".into()),
+            }
             verify_hash(&hash_file(&file)?, &sha256)?;
             spawn_installer(&file)
         })

@@ -14,6 +14,12 @@ pub fn delete(ctx: &mut Ctx<'_>, paths: &[PathBuf], permanent: bool) {
             if ctx.cancelled() {
                 return;
             }
+            if is_protected_root(p) {
+                ctx.fail(p, crate::Error::io(p, io::Error::new(io::ErrorKind::PermissionDenied, "refusing to permanently delete a drive or system root")));
+                ctx.progress.done_items += 1;
+                ctx.emit(false);
+                continue;
+            }
             remove_permanently(ctx, p);
             ctx.progress.done_items += 1;
             ctx.emit(false);
@@ -56,6 +62,30 @@ pub fn delete(ctx: &mut Ctx<'_>, paths: &[PathBuf], permanent: bool) {
 /// Items per shell call when recycling.
 const RECYCLE_CHUNK: usize = 16;
 
+fn is_protected_root(path: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        s.trim_end_matches('\\').to_ascii_lowercase()
+    };
+    let candidate = norm(path);
+    if candidate.is_empty() || path.parent().is_none() {
+        return true;
+    }
+    // Bare drive root like `C:` or `C:\`
+    if candidate.len() == 2 && candidate.as_bytes()[1] == b':' && candidate.as_bytes()[0].is_ascii_alphabetic() {
+        return true;
+    }
+    for var in ["SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Ok(val) = std::env::var(var) {
+            let v = norm(Path::new(&val));
+            if !v.is_empty() && candidate == v {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Deletes a file or folder tree. Entries that fail are reported one by one
 /// and the rest of the tree is still removed. Links (symlinks, junctions) are
 /// removed as links; their targets are never touched.
@@ -65,14 +95,21 @@ pub fn remove_permanently(ctx: &mut Ctx<'_>, path: &Path) {
 }
 
 fn remove_tree(ctx: &mut Ctx<'_>, path: &Path) {
+    if ctx.cancelled() {
+        return;
+    }
     let meta = match path.symlink_metadata() {
         Ok(m) => m,
         Err(e) => return ctx.fail(path, crate::Error::io(path, e)),
     };
-    if meta.is_dir() && !meta.is_symlink() {
+    let is_dir = super::links::is_dir_entry(&meta);
+    if is_dir && !super::links::is_symlink_or_junction(path, &meta) {
         match fs::read_dir(path) {
             Ok(children) => {
                 for child in children {
+                    if ctx.cancelled() {
+                        return;
+                    }
                     match child {
                         Ok(c) => remove_tree(ctx, &c.path()),
                         Err(e) => ctx.fail(path, crate::Error::io(path, e)),
@@ -82,10 +119,10 @@ fn remove_tree(ctx: &mut Ctx<'_>, path: &Path) {
             Err(e) => return ctx.fail(path, crate::Error::io(path, e)),
         }
     }
-    let remove = || if meta.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) };
+    let remove = || if is_dir { fs::remove_dir(path) } else { fs::remove_file(path) };
     if let Err(e) = remove_clearing_readonly(path, &meta, remove) {
         // A folder whose children failed is already reported through them.
-        if !(meta.is_dir() && e.kind() == io::ErrorKind::DirectoryNotEmpty) {
+        if !(is_dir && e.kind() == io::ErrorKind::DirectoryNotEmpty) {
             ctx.fail(path, crate::Error::io(path, e));
         }
     }
@@ -99,7 +136,7 @@ fn remove_clearing_readonly(path: &Path, meta: &fs::Metadata, remove: impl Fn() 
         Err(e) => e,
     };
     // set_permissions follows links, so never use it on one.
-    if err.kind() != io::ErrorKind::PermissionDenied || !meta.permissions().readonly() || meta.is_symlink() {
+    if err.kind() != io::ErrorKind::PermissionDenied || !meta.permissions().readonly() || super::links::is_symlink_or_junction(path, meta) {
         return Err(err);
     }
     let original = meta.permissions();

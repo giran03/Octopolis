@@ -65,15 +65,17 @@ fn stream_listing(dir: &Path, channel: &Channel<InvokeResponseBody>) -> Result<L
     let mut total = 0u32;
     let mut send_error = None;
 
-    octo_core::enumerate_dir(dir, |entry| {
+    octo_core::enumerate_dir_until(dir, |entry| {
         enc.push(&entry);
         total += 1;
-        if enc.len() >= limit && send_error.is_none() {
+        if enc.len() >= limit {
             limit = NEXT_BATCH;
             if let Err(e) = channel.send(InvokeResponseBody::Raw(enc.finish(false))) {
                 send_error = Some(e.to_string());
+                return std::ops::ControlFlow::Break(());
             }
         }
+        std::ops::ControlFlow::Continue(())
     })
     .map_err(|e| e.to_string())?;
 

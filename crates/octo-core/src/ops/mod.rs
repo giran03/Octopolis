@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use conflicts::{find_conflicts, NameConflict, Side};
-pub use links::{create_link, is_junction, LinkKind};
+pub use links::{create_link, is_junction, is_symlink_or_junction, LinkKind};
 pub use paths::is_within;
 pub use recycle::{empty_bin, list_bin, purge_from_bin, restore_from_bin, BinItem};
 pub use remove::restore_recycled;

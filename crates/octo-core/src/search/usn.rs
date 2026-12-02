@@ -39,6 +39,7 @@ pub fn parse_records(buf: &[u8], out: &mut Vec<UsnRecord>) {
     let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(buf[o..o + 8].try_into().unwrap());
     let mut off = 0;
+    let mut units: Vec<u16> = Vec::with_capacity(260);
     while off + 60 <= buf.len() {
         let len = u32_at(off) as usize;
         if len < 60 || off + len > buf.len() {
@@ -49,7 +50,8 @@ pub fn parse_records(buf: &[u8], out: &mut Vec<UsnRecord>) {
             let name_len = u16_at(off + 56) as usize;
             let name_off = u16_at(off + 58) as usize;
             if name_off + name_len <= len && name_len.is_multiple_of(2) {
-                let units: Vec<u16> = (0..name_len / 2).map(|k| u16_at(off + name_off + k * 2)).collect();
+                units.clear();
+                units.extend((0..name_len / 2).map(|k| u16_at(off + name_off + k * 2)));
                 let ticks = u64_at(off + 32) as i64;
                 out.push(UsnRecord {
                     frn: u64_at(off + 8),
@@ -70,8 +72,13 @@ pub fn assemble(root: &Path, records: Vec<UsnRecord>, root_frn: u64) -> Index {
     let pos: HashMap<u64, usize> = records.iter().enumerate().map(|(i, r)| (r.frn, i)).collect();
     // reach[i]: None = not yet known, Some(false) = orphan, Some(true) = under root.
     let mut reach: Vec<Option<bool>> = vec![None; records.len()];
+    let mut chain = Vec::new();
+    let mut kept = 0usize;
     for start in 0..records.len() {
-        let mut chain = Vec::new();
+        if reach[start].is_some() {
+            continue;
+        }
+        chain.clear();
         let mut cur = start;
         let verdict = loop {
             if let Some(v) = reach[cur] {
@@ -90,25 +97,30 @@ pub fn assemble(root: &Path, records: Vec<UsnRecord>, root_frn: u64) -> Index {
                 None => break false,
             }
         };
-        for i in chain {
+        for &i in &chain {
             reach[i] = Some(verdict);
+            if verdict {
+                kept += 1;
+            }
         }
     }
 
-    let mut index = Index::new(root.to_path_buf());
-    let mut id_of: HashMap<u64, u32> = HashMap::new();
-    for (i, r) in records.iter().enumerate() {
+    let mut index = Index::with_capacity(root.to_path_buf(), kept);
+    let mut id_of: HashMap<u64, u32> = HashMap::with_capacity(kept);
+    let mut parents_needed: Vec<(u32, u64)> = Vec::with_capacity(kept);
+    for (i, r) in records.into_iter().enumerate() {
         if reach[i] == Some(true) {
             let kind = if r.attrs & attrs::DIRECTORY != 0 { EntryKind::Dir } else { EntryKind::File };
             let size = if kind == EntryKind::Dir { 0 } else { u64::MAX };
-            id_of.insert(r.frn, index.push(&r.name, ROOT, kind, r.attrs, size, r.modified_ms));
+            let id = index.push_owned(r.name.into_boxed_str(), ROOT, kind, r.attrs, size, r.modified_ms);
+            id_of.insert(r.frn, id);
+            if r.parent_frn != root_frn {
+                parents_needed.push((id, r.parent_frn));
+            }
         }
     }
-    for (i, r) in records.iter().enumerate() {
-        if reach[i] == Some(true) && r.parent_frn != root_frn {
-            let me = id_of[&r.frn];
-            index.parents[me as usize] = id_of[&r.parent_frn];
-        }
+    for (me, parent_frn) in parents_needed {
+        index.parents[me as usize] = id_of[&parent_frn];
     }
     index
 }
@@ -193,7 +205,7 @@ mod imp {
 
         let mut req = MFT_ENUM_DATA_V0 { StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: journal.NextUsn };
         let mut buf = vec![0u8; BUFFER];
-        let mut records: Vec<UsnRecord> = Vec::with_capacity(1 << 20);
+        let mut records: Vec<UsnRecord> = Vec::with_capacity(1 << 16);
         loop {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);

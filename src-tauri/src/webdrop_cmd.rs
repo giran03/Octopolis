@@ -33,27 +33,62 @@ pub async fn save_dropped_file(request: Request<'_>) -> Result<String, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("No file data received".into());
     };
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("That file is too large to drop".into());
+    }
     let bytes = bytes.clone();
     crate::off_main(move || {
         existing_dir(&dir)?;
         let name = if name.is_empty() { "dropped-file".to_string() } else { name };
-        let dest = unique_path(&dir, &name, false);
-        fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        let mut dest = unique_path(&dir, &name, false);
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                dest = unique_path(&dir, &name, false);
+                fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        webdrop::write_motw(&dest);
         Ok(dest.to_string_lossy().into_owned())
     })
     .await
 }
 
+#[derive(Debug, Default)]
+struct PublicOnlyResolver(ureq::unversioned::resolver::DefaultResolver);
+
+impl ureq::unversioned::resolver::Resolver for PublicOnlyResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = self.0.resolve(uri, config, timeout)?;
+        if addrs.iter().any(|sa| webdrop::ip_is_blocked(sa.ip())) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(addrs)
+    }
+}
+
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let config = ureq::config::Config::builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(Some(Duration::from_secs(900)))
         .user_agent(BROWSER_UA)
         // Redirects are followed by hand below, so each hop can be checked.
         .max_redirects(0)
         .http_status_as_error(false)
-        .build()
-        .into()
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        PublicOnlyResolver::default(),
+    )
 }
 
 /// The link a redirect points to, made absolute against the link that sent it.
@@ -112,8 +147,9 @@ fn download(url: &str, dir: &Path) -> Result<PathBuf, String> {
             return Err(e);
         }
         // Another file may have taken the name while this downloaded; never overwrite it.
-        let dest = if dest.exists() { unique_path(dir, &name, false) } else { dest };
+        let dest = if dest.symlink_metadata().is_ok() { unique_path(dir, &name, false) } else { dest };
         fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+        webdrop::write_motw(&dest);
         return Ok(dest);
     }
     Err("The link redirects too many times".into())

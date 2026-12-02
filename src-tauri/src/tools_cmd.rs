@@ -147,7 +147,70 @@ pub async fn read_bytes(path: PathBuf) -> Result<Response, String> {
 
 #[tauri::command]
 pub async fn thumbnail(path: PathBuf, size: u32, icon_only: bool) -> Result<Response, String> {
-    crate::off_main(move || thumbs::thumbnail_png(&path, size, icon_only).map(Response::new).map_err(|e| e.to_string())).await
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    struct Slot {
+        result: Mutex<(Option<Result<Vec<u8>, String>>, Option<Waker>)>,
+    }
+    impl Future for &Slot {
+        type Output = Result<Vec<u8>, String>;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut g = self.result.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(res) = g.0.take() {
+                Poll::Ready(res)
+            } else {
+                g.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+    struct Job {
+        path: PathBuf,
+        size: u32,
+        icon_only: bool,
+        slot: Arc<Slot>,
+    }
+    static POOL: std::sync::OnceLock<std::sync::mpsc::SyncSender<Job>> = std::sync::OnceLock::new();
+    let sender = POOL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(128);
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..4 {
+            let rx = Arc::clone(&rx);
+            std::thread::spawn(move || {
+                let _sta = thumbs::StaApartment::enter();
+                loop {
+                    let job = {
+                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv()
+                    };
+                    let Ok(job) = job else { break };
+                    if Arc::strong_count(&job.slot) == 1 {
+                        continue;
+                    }
+                    let res = thumbs::thumbnail_png(&job.path, job.size, job.icon_only).map_err(|e| e.to_string());
+                    let waker = {
+                        let mut g = job.slot.result.lock().unwrap_or_else(|e| e.into_inner());
+                        g.0 = Some(res);
+                        g.1.take()
+                    };
+                    if let Some(w) = waker {
+                        w.wake();
+                    }
+                }
+            });
+        }
+        tx
+    });
+    let slot = Arc::new(Slot { result: Mutex::new((None, None)) });
+    let job = Job { path, size, icon_only, slot: Arc::clone(&slot) };
+    if sender.try_send(job).is_err() {
+        return Err("thumbnail queue is busy".into());
+    }
+    let bytes = (&*slot).await?;
+    Ok(Response::new(bytes))
 }
 
 #[derive(Serialize)]
@@ -196,11 +259,14 @@ pub async fn extract_and_open(path: PathBuf) -> Result<(), String> {
         }
         let bytes = archive::read(&file, &inner, MEDIA_LIMIT as usize).map_err(|e| e.to_string())?;
         let name = path.file_name().ok_or("That file has no name")?;
+        let name_str = name.to_string_lossy();
+        octo_core::names::validate_name(&name_str).map_err(|e| e.to_string())?;
         let stamp = blake3::hash(path.to_string_lossy().as_bytes()).to_hex();
         let dir = std::env::temp_dir().join("octopolis").join(&stamp.as_str()[..16]);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let out = dir.join(name);
         std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+        archive::copy_motw(&file, &out);
         octo_core::shell::open_path(&out).map_err(|e| e.to_string())
     })
     .await
@@ -422,30 +488,43 @@ impl DupeGroupDto {
 /// Finds duplicate files under `root`; progress is (bytes read, bytes to read).
 #[tauri::command]
 pub async fn find_duplicates(
+    app: tauri::AppHandle,
     state: tauri::State<'_, ScanState>,
     id: String,
     root: PathBuf,
     min_size: u64,
     on_progress: tauri::ipc::Channel<(u64, u64)>,
 ) -> Result<Vec<DupeGroupDto>, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
     let cancel = begin_scan(&state, &id);
+    let id_cleanup = id;
     crate::off_main(move || {
-        let last = std::sync::Mutex::new(std::time::Instant::now());
+        let started = std::time::Instant::now();
+        let last_ms = AtomicU64::new(0);
         let progress = |done: u64, total: u64| {
-            let mut t = last.lock().unwrap_or_else(|e| e.into_inner());
-            if t.elapsed().as_millis() >= 100 {
-                *t = std::time::Instant::now();
+            let now_ms = started.elapsed().as_millis() as u64;
+            let prev = last_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(prev) >= 100
+                && last_ms.compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+            {
                 let _ = on_progress.send((done, total));
             }
         };
-        let groups = octo_core::dupes::find(&root, min_size, &cancel, &progress).map_err(|e| e.to_string())?;
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
+        let res = octo_core::dupes::find(&root, min_size, &cancel, &progress).map_err(|e| e.to_string()).and_then(|groups| {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            Ok(groups
+                .into_iter()
+                .map(|g| DupeGroupDto { size: g.size, files: g.files.into_iter().map(|f| (f.path.to_string_lossy().into_owned(), f.modified_ms)).collect() })
+                .collect())
+        });
+        let state = tauri::Manager::state::<ScanState>(&app);
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(&id_cleanup).is_some_and(|t| t.is_cancelled() == cancel.is_cancelled()) {
+            running.remove(&id_cleanup);
         }
-        Ok(groups
-            .into_iter()
-            .map(|g| DupeGroupDto { size: g.size, files: g.files.into_iter().map(|f| (f.path.to_string_lossy().into_owned(), f.modified_ms)).collect() })
-            .collect())
+        res
     })
     .await
 }
@@ -516,7 +595,11 @@ pub async fn tagged_paths(app: tauri::AppHandle, tag: String) -> Result<Vec<Stri
 /// Runs the installed `git` in `dir` with `args`, without a console window.
 fn git_cli(dir: &Path, args: &[&std::ffi::OsStr]) -> Result<String, String> {
     let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    cmd.arg("-C")
+        .arg(dir)
+        // Disable repo-local hooks/monitors/credential helpers so untrusted `.git/config` cannot execute commands.
+        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", "-c", "credential.helper="])
+        .args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -562,7 +645,18 @@ pub async fn git_change(paths: Vec<PathBuf>, action: String) -> Result<(), Strin
 pub async fn git_diff(path: PathBuf) -> Result<String, String> {
     crate::off_main(move || {
         let dir = path.parent().unwrap_or(&path).to_path_buf();
-        git_cli(&dir, &[std::ffi::OsStr::new("diff"), std::ffi::OsStr::new("--no-color"), std::ffi::OsStr::new("HEAD"), std::ffi::OsStr::new("--"), path.as_os_str()])
+        git_cli(
+            &dir,
+            &[
+                std::ffi::OsStr::new("diff"),
+                std::ffi::OsStr::new("--no-color"),
+                std::ffi::OsStr::new("--no-ext-diff"),
+                std::ffi::OsStr::new("--no-textconv"),
+                std::ffi::OsStr::new("HEAD"),
+                std::ffi::OsStr::new("--"),
+                path.as_os_str(),
+            ],
+        )
     })
     .await
 }
@@ -619,23 +713,31 @@ pub struct CleanupDto {
 
 /// What's taking space under `root`, and what could go.
 #[tauri::command]
-pub async fn scan_cleanup(state: tauri::State<'_, ScanState>, id: String, root: PathBuf) -> Result<CleanupDto, String> {
+pub async fn scan_cleanup(app: tauri::AppHandle, state: tauri::State<'_, ScanState>, id: String, root: PathBuf) -> Result<CleanupDto, String> {
     let cancel = begin_scan(&state, &id);
+    let id_cleanup = id;
     crate::off_main(move || {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let r = octo_core::cleanup::scan(&root, now, &cancel).map_err(|e| e.to_string())?;
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
+        let res = octo_core::cleanup::scan(&root, now, &cancel).map_err(|e| e.to_string()).and_then(|r| {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            let list = |v: Vec<octo_core::cleanup::Item>| v.into_iter().map(|i| (i.path.to_string_lossy().into_owned(), i.size, i.modified_ms)).collect();
+            Ok(CleanupDto {
+                total_bytes: r.total_bytes,
+                largest: list(r.largest),
+                old_large: list(r.old_large),
+                empty_dirs: list(r.empty_dirs),
+                junk_dirs: list(r.junk_dirs),
+                temp_files: list(r.temp_files),
+            })
+        });
+        let state = tauri::Manager::state::<ScanState>(&app);
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(&id_cleanup).is_some_and(|t| t.is_cancelled() == cancel.is_cancelled()) {
+            running.remove(&id_cleanup);
         }
-        let list = |v: Vec<octo_core::cleanup::Item>| v.into_iter().map(|i| (i.path.to_string_lossy().into_owned(), i.size, i.modified_ms)).collect();
-        Ok(CleanupDto {
-            total_bytes: r.total_bytes,
-            largest: list(r.largest),
-            old_large: list(r.old_large),
-            empty_dirs: list(r.empty_dirs),
-            junk_dirs: list(r.junk_dirs),
-            temp_files: list(r.temp_files),
-        })
+        res
     })
     .await
 }

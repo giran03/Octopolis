@@ -1,6 +1,6 @@
 // Virtualized details list. Only the visible rows (plus overscan) exist in the
 // DOM; the same row nodes are reused as the list scrolls.
-import { createEffect, createMemo, createRoot, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import * as A from "../actions";
 import { formatDate, formatSize, typeLabel, withoutExtension } from "../lib/format";
 import { ATTR_REPARSE, baseOf, cloudState, dirOf, isDir, isHidden } from "../lib/listing";
@@ -96,7 +96,7 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
   const showCommitColumn = () => settings.showCommits() && !!tab().git();
   const view = () => tab().view();
   const first = () => Math.max(0, Math.floor(scrollTop() / rowHeight()) - OVERSCAN);
-  const slotCount = () => Math.max(0, Math.min(view().length - first(), Math.ceil(height() / rowHeight()) + OVERSCAN * 2));
+  const slotCount = createMemo(() => Math.max(0, Math.min(view().length - first(), Math.ceil(height() / rowHeight()) + OVERSCAN * 2)));
   const slots = createMemo(() => Array.from({ length: slotCount() }, (_, i) => i));
 
   const ensureVisible = (pos: number) => {
@@ -132,12 +132,14 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
     const up = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
       const done = dragWidths();
       setDragWidths(null);
       if (done) settings.set({ columnWidths: done });
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
   };
   const startReorder = (e: PointerEvent, key: ColumnKey) => {
     if (e.button !== 0 || key === "commit") return;
@@ -145,13 +147,12 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
     const startX = e.clientX;
     let dragging = false;
     let currentDrop: { key: ColumnKey; place: "before" | "after" } | null = null;
+    const headerRects = Array.from(headEl.querySelectorAll<HTMLElement>(".col-head-wrap[data-col]"))
+      .map((node) => ({ key: node.dataset.col as ColumnKey, rect: node.getBoundingClientRect() }))
+      .filter((h) => h.key !== "commit");
 
     const resolveDrop = (clientX: number) => {
-      const nodes = Array.from(headEl.querySelectorAll<HTMLElement>(".col-head-wrap[data-col]"));
-      for (const node of nodes) {
-        const k = node.dataset.col as ColumnKey;
-        if (k === "commit") continue;
-        const r = node.getBoundingClientRect();
+      for (const { key: k, rect: r } of headerRects) {
         if (clientX >= r.left && clientX <= r.right) {
           return { key: k, place: clientX < r.left + r.width / 2 ? ("before" as const) : ("after" as const) };
         }
@@ -254,10 +255,12 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
   };
 
   onMount(() => {
-    const widthObserver = new ResizeObserver(() => setPaneWidth(scroller.clientWidth));
-    widthObserver.observe(scroller);
-    onCleanup(() => widthObserver.disconnect());
-    const ro = new ResizeObserver(() => setHeight(scroller.clientHeight));
+    const ro = new ResizeObserver(() => {
+      batch(() => {
+        setPaneWidth(scroller.clientWidth);
+        setHeight(scroller.clientHeight);
+      });
+    });
     ro.observe(scroller);
     onCleanup(() => ro.disconnect());
     scroller.scrollTop = scrollMemory.get(tab()) ?? 0;
@@ -362,7 +365,13 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
       if (e.dataTransfer && isExternalDrag(e.dataTransfer)) void A.dropExternal(tab(), destFor(target), readDrop(e.dataTransfer));
       return;
     }
-    const paths: string[] = JSON.parse(dragRaw(e.dataTransfer) || "[]");
+    let paths: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(dragRaw(e.dataTransfer) || "[]");
+      if (Array.isArray(parsed)) paths = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      return;
+    }
     A.dropPaths(paths, destFor(target), e.ctrlKey, draggingArchive, !!tab().archive());
   };
 
@@ -586,7 +595,7 @@ export function contextMenu(t: TabModel, e: MouseEvent, pos: number | null) {
   ui.openMenu(e.clientX, e.clientY, menuFor(t, pos !== null));
 }
 
-let scratchDispose: (() => void) | null = null;
+let scratchTab: TabModel | null = null;
 
 /**
  * The full folder menu (the one a folder gets in the file list) for a folder somewhere else, such as the sidebar.
@@ -596,16 +605,17 @@ let scratchDispose: (() => void) | null = null;
 export async function folderMenuEntries(path: string, x: number, y: number, open: () => void): Promise<MenuEntry[] | null> {
   const parent = parentPath(path);
   if (!parent) return null;
-  scratchDispose?.();
-  let tab!: TabModel;
-  scratchDispose = createRoot((dispose) => {
-    tab = createTab(parent);
-    return dispose;
-  });
+  scratchTab?.close();
+  scratchTab = createTab(parent, { ephemeral: true });
+  const tab = scratchTab;
   try {
     await tab.navigate(parent, [baseName(path)]);
     const picked = A.singleFolderPath(tab);
-    if (!picked || !samePath(picked, path)) return null;
+    if (!picked || !samePath(picked, path)) {
+      tab.close();
+      if (scratchTab === tab) scratchTab = null;
+      return null;
+    }
     menuX = x;
     menuY = y;
     return menuFor(tab, true).map((e) => {
@@ -615,6 +625,8 @@ export async function folderMenuEntries(path: string, x: number, y: number, open
       return e;
     });
   } catch {
+    tab.close();
+    if (scratchTab === tab) scratchTab = null;
     return null;
   }
 }

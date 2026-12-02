@@ -74,11 +74,30 @@ interface Row {
 }
 
 function Highlight(props: { text: string; positions?: readonly number[]; dimUntil?: number }): JSX.Element {
-  const marks = () => new Set(props.positions ?? []);
+  const runs = createMemo(() => {
+    const text = props.text;
+    const marks = new Set(props.positions ?? []);
+    const dimUntil = props.dimUntil ?? 0;
+    const out: { text: string; kind: "plain" | "dim" | "hit" }[] = [];
+    let curText = "";
+    let curKind: "plain" | "dim" | "hit" | null = null;
+    for (let i = 0; i < text.length; i++) {
+      const kind: "plain" | "dim" | "hit" = marks.has(i) ? "hit" : i < dimUntil ? "dim" : "plain";
+      if (kind === curKind) {
+        curText += text[i];
+      } else {
+        if (curKind !== null) out.push({ text: curText, kind: curKind });
+        curKind = kind;
+        curText = text[i];
+      }
+    }
+    if (curKind !== null) out.push({ text: curText, kind: curKind });
+    return out;
+  });
   return (
     <span>
-      <For each={[...props.text]}>
-        {(ch, i) => (marks().has(i()) ? <mark>{ch}</mark> : i() < (props.dimUntil ?? 0) ? <span class="palette-dim">{ch}</span> : ch)}
+      <For each={runs()}>
+        {(r) => (r.kind === "hit" ? <mark>{r.text}</mark> : r.kind === "dim" ? <span class="palette-dim">{r.text}</span> : r.text)}
       </For>
     </span>
   );
@@ -168,7 +187,7 @@ export function Palette() {
   };
   const inNewTab = (path: string) => {
     finish();
-    workspace.newTab(workspace.activePaneId(), path);
+    workspace.openFolder(workspace.activePaneId(), path);
   };
   /** The next pane (a new one beside this one when there is only one). */
   const inOtherPane = (path: string) => {

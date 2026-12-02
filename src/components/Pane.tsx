@@ -311,8 +311,15 @@ function TabStrip(props: { pane: PaneModel }) {
         const raw = e.dataTransfer?.getData(TAB_MIME);
         if (!raw) return;
         e.preventDefault();
-        const { pane, tab } = JSON.parse(raw) as { pane: string; tab: string };
-        workspace.moveTab(pane, tab, props.pane.id, props.pane.tabs().length);
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && typeof (parsed as { pane?: unknown }).pane === "string" && typeof (parsed as { tab?: unknown }).tab === "string") {
+            const { pane, tab } = parsed as { pane: string; tab: string };
+            workspace.moveTab(pane, tab, props.pane.id, props.pane.tabs().length);
+          }
+        } catch {
+          // ignore malformed drag payload
+        }
       }}
     >
       <For each={props.pane.tabs()}>
@@ -344,8 +351,15 @@ function TabStrip(props: { pane: PaneModel }) {
               if (!raw) return;
               e.preventDefault();
               e.stopPropagation();
-              const { pane, tab } = JSON.parse(raw) as { pane: string; tab: string };
-              workspace.moveTab(pane, tab, props.pane.id, props.pane.tabs().indexOf(t));
+              try {
+                const parsed: unknown = JSON.parse(raw);
+                if (parsed && typeof parsed === "object" && typeof (parsed as { pane?: unknown }).pane === "string" && typeof (parsed as { tab?: unknown }).tab === "string") {
+                  const { pane, tab } = parsed as { pane: string; tab: string };
+                  workspace.moveTab(pane, tab, props.pane.id, props.pane.tabs().indexOf(t));
+                }
+              } catch {
+                // ignore malformed drag payload
+              }
             }}
             aria-selected={props.pane.activeTabId() === t.id}
             classList={{ spring: springTarget() === `tab:${t.id}`, current: props.pane.activeTabId() === t.id, pinned: workspace.tabMeta(t.id).pinned, colored: !!workspace.tabMeta(t.id).color, "tab-spawned": !!workspace.tabSpawnKind(t.id), "tab-spawned-bg": workspace.tabSpawnKind(t.id) === "bg" }}
@@ -429,6 +443,7 @@ const SEARCH_DEBOUNCE_MS = 150;
 /** Filters this folder, or (scope "subfolders") searches the whole tree below it. */
 function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) => void }) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
   const deep = () => props.tab.search() !== null;
   const value = () => (deep() ? props.tab.search()!.query : props.tab.filter());
   const onInput = (v: string) => {
@@ -482,7 +497,10 @@ function PathBar(props: { tab: TabModel; editing: boolean; setEditing: (v: boole
   const [hot, setHot] = createSignal(-1);
   const [dropCrumb, setDropCrumb] = createSignal<string | null>(null);
   let suggestToken = 0;
-  onCleanup(onDragReset(() => setDropCrumb(null)));
+  onCleanup(() => {
+    clearTimeout(timer);
+    onDragReset(() => setDropCrumb(null))();
+  });
 
   const endSuggestions = () => {
     suggestToken++;

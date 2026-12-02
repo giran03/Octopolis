@@ -42,7 +42,7 @@ pub fn edit_path(path: &Path, editor: Option<&Path>) -> Result<()> {
     if let Some(editor) = editor {
         return std::process::Command::new(editor).arg(path).spawn().map(|_| ()).map_err(|e| Error::io(editor, e));
     }
-    imp::open_verb(path, "edit").or_else(|_| std::process::Command::new("notepad.exe").arg(path).spawn().map(|_| ()).map_err(|e| Error::io(path, e)))
+    imp::open_verb(path, "edit").or_else(|_| std::process::Command::new(system32_exe("notepad.exe")).arg(path).spawn().map(|_| ()).map_err(|e| Error::io(path, e)))
 }
 
 /// Opens several files in an editor. A chosen `editor` is started once with every file (so editors that group
@@ -64,7 +64,7 @@ pub fn open_terminal_at(dir: &Path) -> Result<()> {
         if std::process::Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok() {
             return Ok(());
         }
-        std::process::Command::new("powershell.exe").arg("-NoExit").current_dir(dir).creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ()).map_err(|e| Error::io(dir, e))
+        std::process::Command::new(system32_exe(r"WindowsPowerShell\v1.0\powershell.exe")).arg("-NoExit").current_dir(dir).creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ()).map_err(|e| Error::io(dir, e))
     }
     #[cfg(not(windows))]
     {
@@ -133,6 +133,13 @@ pub fn run_as_admin(path: &Path) -> Result<()> {
 /// file open on it.
 pub fn eject_drive(root: &Path) -> Result<()> {
     imp::eject_drive(root)
+}
+
+/// System binary by its full path under `%SystemRoot%\System32`, so a
+/// same-named binary in CWD or PATH is never hijacked.
+pub fn system32_exe(rel: &str) -> std::path::PathBuf {
+    let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from);
+    windows.join("System32").join(rel)
 }
 
 /// File Explorer by its full path in the Windows folder, so a program of the same
@@ -309,10 +316,18 @@ mod imp {
         let dir = path.parent().map(|p| wide(p.as_os_str()));
         // A .ps1 opens in an editor by default, so start PowerShell with the script instead.
         let (file, params) = if is_ps1 {
+            if !path.is_file() {
+                return Err(Error::io(path, std::io::Error::new(std::io::ErrorKind::NotFound, "script file does not exist")));
+            }
+            let raw = path.to_string_lossy();
+            if raw.chars().any(|c| c == '"' || c == '\r' || c == '\n' || c == '\0') {
+                return Err(Error::InvalidName("script path contains unsafe characters".into()));
+            }
             let mut args = std::ffi::OsString::from("-NoProfile -NoExit -File \"");
             args.push(path.as_os_str());
             args.push("\"");
-            (wide(std::ffi::OsStr::new("powershell.exe")), Some(wide(&args)))
+            let ps = super::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+            (wide(ps.as_os_str()), Some(wide(&args)))
         } else {
             (wide(path.as_os_str()), None)
         };
@@ -366,11 +381,19 @@ mod imp {
         }
         let volume = wide(std::ffi::OsStr::new(&format!("\\\\.\\{letter}:")));
         let fail = |what: &str, e: windows::core::Error| Error::io(root, std::io::Error::other(format!("{what} ({})", e.message())));
-        // SAFETY: `volume` is NUL-terminated; the handle is closed on every path below.
-        let handle = unsafe {
+        struct HandleGuard(windows::Win32::Foundation::HANDLE);
+        impl Drop for HandleGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` was opened by CreateFileW.
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+        // SAFETY: `volume` is NUL-terminated; the handle is closed by HandleGuard.
+        let handle_guard = HandleGuard(unsafe {
             CreateFileW(PCWSTR(volume.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None)
         }
-        .map_err(|e| fail("the drive could not be opened", e))?;
+        .map_err(|e| fail("the drive could not be opened", e))?);
+        let handle = handle_guard.0;
         let ioctl = |code: u32, input: Option<(*const std::ffi::c_void, u32)>| -> windows::core::Result<()> {
             let mut returned = 0u32;
             let (ptr, len) = input.map_or((None, 0), |(p, l)| (Some(p), l));
@@ -395,8 +418,6 @@ mod imp {
             let _ = ioctl(IOCTL_STORAGE_MEDIA_REMOVAL, Some((&allow as *const _ as *const _, size_of::<PREVENT_MEDIA_REMOVAL>() as u32)));
             ioctl(IOCTL_STORAGE_EJECT_MEDIA, None).map_err(|e| fail("the drive could not be ejected", e))
         })();
-        // SAFETY: closing the handle opened above.
-        let _ = unsafe { CloseHandle(handle) };
         result
     }
 
@@ -474,11 +495,15 @@ mod imp {
         let mut buf = [0u16; 512];
         // SAFETY: the buffer is valid for its full length.
         let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
-        buf[..len.min(buf.len())]
+        let roots: Vec<String> = buf[..len.min(buf.len())]
             .split(|&c| c == 0)
             .filter(|s| !s.is_empty())
-            .map(|root| describe(String::from_utf16_lossy(root)))
-            .collect()
+            .map(String::from_utf16_lossy)
+            .collect();
+        std::thread::scope(|s| {
+            let handles: Vec<_> = roots.into_iter().map(|r| s.spawn(move || describe(r))).collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        })
     }
 
     fn describe(root: String) -> Drive {

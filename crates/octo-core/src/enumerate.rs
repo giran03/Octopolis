@@ -10,8 +10,16 @@ use crate::entry::{Entry, RawEntry};
 use crate::error::Result;
 
 /// Streams every entry of `dir` (excluding `.` and `..`) into `sink`.
-pub fn enumerate_dir(dir: &Path, sink: impl FnMut(RawEntry<'_>)) -> Result<()> {
-    imp::enumerate_dir(dir, sink)
+pub fn enumerate_dir(dir: &Path, mut sink: impl FnMut(RawEntry<'_>)) -> Result<()> {
+    enumerate_dir_until(dir, |entry| {
+        sink(entry);
+        std::ops::ControlFlow::Continue(())
+    })
+}
+
+/// Streams entries of `dir` until `sink` returns `ControlFlow::Break(())`.
+pub fn enumerate_dir_until(dir: &Path, sink: impl FnMut(RawEntry<'_>) -> std::ops::ControlFlow<()>) -> Result<()> {
+    imp::enumerate_dir_until(dir, sink)
 }
 
 /// Collects a directory listing into owned entries.
@@ -57,7 +65,15 @@ mod imp {
     /// 100 ns ticks between 1601-01-01 and 1970-01-01.
     const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 
-    pub fn enumerate_dir(dir: &Path, mut sink: impl FnMut(RawEntry<'_>)) -> Result<()> {
+    struct FindGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for FindGuard {
+        fn drop(&mut self) {
+            // SAFETY: closing the handle opened by FindFirstFileExW.
+            let _ = unsafe { FindClose(self.0) };
+        }
+    }
+
+    pub fn enumerate_dir_until(dir: &Path, mut sink: impl FnMut(RawEntry<'_>) -> std::ops::ControlFlow<()>) -> Result<()> {
         let mut pattern = extended_path(dir);
         if !pattern.ends_with('\\') {
             pattern.push('\\');
@@ -79,7 +95,7 @@ mod imp {
             )
         };
         let handle = match handle {
-            Ok(h) => h,
+            Ok(h) => FindGuard(h),
             Err(e) => {
                 let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
                 return match code {
@@ -93,10 +109,12 @@ mod imp {
             }
         };
 
-        let result = (|| loop {
-            emit(&data, &mut sink);
+        loop {
+            if emit(&data, &mut sink).is_break() {
+                return Ok(());
+            }
             // SAFETY: `handle` is a live find handle and `data` a valid buffer.
-            if let Err(e) = unsafe { FindNextFileW(handle, &mut data) } {
+            if let Err(e) = unsafe { FindNextFileW(handle.0, &mut data) } {
                 let code = WIN32_ERROR::from_error(&e).unwrap_or_default();
                 return if code == ERROR_NO_MORE_FILES {
                     Ok(())
@@ -104,17 +122,14 @@ mod imp {
                     Err(Error::io(dir, std::io::Error::from_raw_os_error(code.0 as i32)))
                 };
             }
-        })();
-        // SAFETY: closing the handle we opened above, exactly once.
-        let _ = unsafe { FindClose(handle) };
-        result
+        }
     }
 
-    fn emit(data: &WIN32_FIND_DATAW, sink: &mut impl FnMut(RawEntry<'_>)) {
+    fn emit(data: &WIN32_FIND_DATAW, sink: &mut impl FnMut(RawEntry<'_>) -> std::ops::ControlFlow<()>) -> std::ops::ControlFlow<()> {
         let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
         let name = &data.cFileName[..len];
         if is_dot_entry(name) {
-            return;
+            return std::ops::ControlFlow::Continue(());
         }
         let a = data.dwFileAttributes;
         let ticks = ((data.ftLastWriteTime.dwHighDateTime as i64) << 32)
@@ -125,7 +140,7 @@ mod imp {
             attrs: a,
             size: ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64,
             modified_ms: (ticks - FILETIME_UNIX_EPOCH) / 10_000,
-        });
+        })
     }
 
     fn is_dot_entry(name: &[u16]) -> bool {
@@ -142,7 +157,7 @@ mod imp {
     use crate::entry::{EntryKind, RawEntry};
     use crate::error::{Error, Result};
 
-    pub fn enumerate_dir(dir: &Path, mut sink: impl FnMut(RawEntry<'_>)) -> Result<()> {
+    pub fn enumerate_dir_until(dir: &Path, mut sink: impl FnMut(RawEntry<'_>) -> std::ops::ControlFlow<()>) -> Result<()> {
         for item in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
             let Ok(item) = item else { continue };
             let Ok(meta) = item.metadata() else { continue };
@@ -152,13 +167,17 @@ mod imp {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as i64);
-            sink(RawEntry {
+            if sink(RawEntry {
                 name: &name,
                 kind: if meta.is_dir() { EntryKind::Dir } else { EntryKind::File },
                 attrs: 0,
                 size: if meta.is_dir() { 0 } else { meta.len() },
                 modified_ms,
-            });
+            })
+            .is_break()
+            {
+                break;
+            }
         }
         Ok(())
     }

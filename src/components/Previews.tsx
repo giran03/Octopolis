@@ -118,13 +118,16 @@ let fontSerial = 0;
 export function FontView(props: { path: string; name: string; data: ArrayBuffer }) {
   const family = `octo-preview-${++fontSerial}`;
   const [sample, setSample] = createSignal("The quick brown fox jumps over the lazy dog");
+  let disposed = false;
   const [face] = createResource(async () => {
     const f = new FontFace(family, props.data);
     await f.load();
+    if (disposed) return undefined;
     document.fonts.add(f);
     return f;
   });
   onCleanup(() => {
+    disposed = true;
     const f = face();
     if (f) document.fonts.delete(f);
   });

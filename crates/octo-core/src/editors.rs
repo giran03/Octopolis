@@ -210,7 +210,12 @@ fn jetbrains(dir: &Path) -> Option<Editor> {
     let info = std::fs::read_to_string(dir.join("product-info.json")).ok()?;
     let name = json_str(&info, "name")?;
     let launcher = json_str(&info, "launcherPath")?;
-    let path = dir.join(launcher.replace('/', "\\"));
+    let rel = launcher.replace('/', "\\");
+    let rel_path = Path::new(&rel);
+    if rel_path.is_absolute() || rel_path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let path = dir.join(rel_path);
     path.is_file().then_some(Editor { name, path })
 }
 

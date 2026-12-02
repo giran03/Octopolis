@@ -27,6 +27,19 @@ impl Index {
         Self { root, ..Self::default() }
     }
 
+    pub fn with_capacity(root: PathBuf, cap: usize) -> Self {
+        Self {
+            root,
+            names: Vec::with_capacity(cap),
+            parents: Vec::with_capacity(cap),
+            kinds: Vec::with_capacity(cap),
+            attrs: Vec::with_capacity(cap),
+            sizes: Vec::with_capacity(cap),
+            modified_ms: Vec::with_capacity(cap),
+            unreadable: 0,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.names.len()
     }
@@ -44,8 +57,12 @@ impl Index {
     }
 
     pub fn push(&mut self, name: &str, parent: u32, kind: EntryKind, attrs: u32, size: u64, modified_ms: i64) -> u32 {
+        self.push_owned(name.into(), parent, kind, attrs, size, modified_ms)
+    }
+
+    pub fn push_owned(&mut self, name: Box<str>, parent: u32, kind: EntryKind, attrs: u32, size: u64, modified_ms: i64) -> u32 {
         let id = self.names.len() as u32;
-        self.names.push(name.into());
+        self.names.push(name);
         self.parents.push(parent);
         self.kinds.push(kind);
         self.attrs.push(attrs);

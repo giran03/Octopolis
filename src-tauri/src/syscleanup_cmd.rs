@@ -111,8 +111,10 @@ fn run_elevated(script: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let encoded = syscleanup::encode_powershell(script);
-    let command = format!("try {{ Start-Process -FilePath powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ErrorAction Stop -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' }} catch {{ exit 1 }}");
-    let status = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &command]).creation_flags(CREATE_NO_WINDOW).status().map_err(|e| e.to_string())?;
+    let ps = octo_core::shell::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+    let ps_quoted = ps.to_string_lossy().replace('\'', "''");
+    let command = format!("try {{ Start-Process -FilePath '{ps_quoted}' -Verb RunAs -Wait -WindowStyle Hidden -ErrorAction Stop -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' }} catch {{ exit 1 }}");
+    let status = std::process::Command::new(&ps).args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &command]).creation_flags(CREATE_NO_WINDOW).status().map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err("Administrator rights were not granted, so the Windows items were left alone".into()) }
 }
 

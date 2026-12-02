@@ -66,8 +66,9 @@ export function newActionId(): string {
 
 /** Wraps a path for the command line. A trailing backslash would swallow the closing quote, so it gets a dot. */
 function quotePath(p: string, shell: ActionShell): string {
-  if (shell === "powershell") return `'${p.replace(/'/g, "''")}'`;
-  return `"${p.endsWith("\\") ? `${p}.` : p}"`;
+  const clean = p.replace(/[\r\n\0]/g, "");
+  if (shell === "powershell") return `'${clean.replace(/'/g, "''")}'`;
+  return `"${clean.replace(/%/g, "%%").endsWith("\\") ? `${clean.replace(/%/g, "%%")}.` : clean.replace(/%/g, "%%")}"`;
 }
 
 const baseName = (p: string) => p.slice(p.lastIndexOf("\\") + 1);
@@ -104,7 +105,10 @@ export interface ExpandOptions {
 export function expandCommand(template: string, paths: readonly string[], dir: string, opts: ExpandOptions = {}): string {
   const shell = opts.shell ?? "cmd";
   const q = (p: string) => quotePath(p, shell);
-  const bare = (s: string) => (shell === "powershell" ? s.replace(/'/g, "''") : s);
+  const bare = (s: string) => {
+    const clean = s.replace(/[\r\n\0]/g, "");
+    return shell === "powershell" ? clean.replace(/'/g, "''") : clean.replace(/%/g, "%%");
+  };
   const first = paths[0] ?? dir;
   const name = baseName(first);
   const values: Record<string, string> = {

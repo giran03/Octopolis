@@ -1,8 +1,9 @@
 // Per-user preferences, remembered in local storage.
-import { createRoot, createSignal } from "solid-js";
+import { createRoot } from "solid-js";
+import { createStore, unwrap } from "solid-js/store";
 import type { SummonKey, WindowCorners } from "../lib/ipc";
 import { summonKeyOf } from "../lib/summon";
-import { DENSITIES, type Density, type Theme } from "../lib/themes";
+import { DENSITIES, isColor, type Density, type Theme } from "../lib/themes";
 import { sanitizeThemes } from "../lib/themeTools";
 
 const KEY = "octopolis.settings.v1";
@@ -152,7 +153,14 @@ export function sanitizeSettings(raw: unknown): Partial<Settings> {
   for (const [key, fallback] of Object.entries(DEFAULTS)) {
     const v = (raw as Record<string, unknown>)[key];
     if (v === undefined) continue;
-    const same = fallback === null ? v === null || typeof v === "number" || typeof v === "string" || typeof v === "object" : typeof v === typeof fallback && Array.isArray(v) === Array.isArray(fallback);
+    const same =
+      key === "accent"
+        ? v === null || (typeof v === "string" && isColor(v))
+        : key === "speedLimit"
+          ? v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0)
+          : fallback === null
+            ? v === null || typeof v === "number" || typeof v === "string" || typeof v === "object"
+            : typeof v === typeof fallback && Array.isArray(v) === Array.isArray(fallback);
     if (same) out[key] = v;
   }
   if (out.customThemes !== undefined) out.customThemes = sanitizeThemes(out.customThemes);
@@ -162,101 +170,100 @@ export function sanitizeSettings(raw: unknown): Partial<Settings> {
 export const settings = createRoot(() => {
   const stored = loadJson<Partial<Settings> & { customTheme?: unknown }>(KEY, {});
   // One saved custom theme (older versions) becomes the first of the list.
-  const [value, setValue] = createSignal<Settings>({ ...DEFAULTS, ...stored, customThemes: sanitizeThemes([...(Array.isArray(stored.customThemes) ? stored.customThemes : []), ...(stored.customTheme ? [stored.customTheme] : [])]) });
+  const [value, setValue] = createStore<Settings>({ ...DEFAULTS, ...stored, customThemes: sanitizeThemes([...(Array.isArray(stored.customThemes) ? stored.customThemes : []), ...(stored.customTheme ? [stored.customTheme] : [])]) });
   const update = (patch: Partial<Settings>) => {
-    const next = { ...value(), ...patch };
-    setValue(next);
-    saveJson(KEY, next);
+    setValue(patch);
+    saveJson(KEY, unwrap(value));
   };
   return {
-    showHidden: () => value().showHidden,
-    sidebarOpen: () => value().sidebarOpen,
-    vimMode: () => value().vimMode,
-    inspectorOpen: () => value().inspectorOpen,
-    verifyCopies: () => value().verifyCopies,
-    speedLimit: () => value().speedLimit,
-    terminalOpen: () => value().terminalOpen,
-    terminalSync: () => value().terminalSync,
-    showCommits: () => value().showCommits,
-    theme: () => value().theme,
-    customThemes: () => value().customThemes,
-    systemLight: () => value().systemLight,
-    systemDark: () => value().systemDark,
-    accent: () => value().accent,
-    uiScale: () => value().uiScale,
-    density: () => value().density,
+    showHidden: () => value.showHidden,
+    sidebarOpen: () => value.sidebarOpen,
+    vimMode: () => value.vimMode,
+    inspectorOpen: () => value.inspectorOpen,
+    verifyCopies: () => value.verifyCopies,
+    speedLimit: () => value.speedLimit,
+    terminalOpen: () => value.terminalOpen,
+    terminalSync: () => value.terminalSync,
+    showCommits: () => value.showCommits,
+    theme: () => value.theme,
+    customThemes: () => value.customThemes,
+    systemLight: () => value.systemLight,
+    systemDark: () => value.systemDark,
+    accent: () => value.accent,
+    uiScale: () => value.uiScale,
+    density: () => value.density,
     /** Row height in pixels: the slider value when set, else the preset's. */
     rowPx: () => {
-      const custom = value().densityRow;
-      return custom >= ROW_MIN && custom <= ROW_MAX ? Math.round(custom) : DENSITIES[value().density];
+      const custom = value.densityRow;
+      return custom >= ROW_MIN && custom <= ROW_MAX ? Math.round(custom) : DENSITIES[value.density];
     },
-    pinnedActions: () => value().pinnedActions,
-    startFolder: () => value().startFolder,
-    startPath: () => value().startPath,
-    confirmRecycle: () => value().confirmRecycle,
-    autoFolderSizes: () => value().autoFolderSizes,
-    showThumbnails: () => value().showThumbnails,
-    shellIcons: () => value().shellIcons,
-    terminalShell: () => value().terminalShell,
-    motion: () => value().motion,
-    tooltips: () => value().tooltips,
-    tooltipDelayMs: () => Math.max(0, Math.min(5000, Math.round(value().tooltipDelayMs))),
-    showHints: () => value().showHints,
-    shelfAutoOpen: () => value().shelfAutoOpen,
-    showPinned: () => value().showPinned,
-    showRecent: () => value().showRecent,
-    sidebarNamesOnly: () => value().sidebarNamesOnly,
-    updateMode: () => value().updateMode,
-    keepInTray: () => value().keepInTray,
-    summonKey: () => summonKeyOf(value().summonKey),
-    dialogAssist: () => value().dialogAssist,
-    dialogAssistExclude: () => value().dialogAssistExclude,
-    catchExplorer: () => value().catchExplorer,
-    catchWinE: () => value().catchWinE,
-    fileColumns: () => value().fileColumns,
-    columnWidths: () => value().columnWidths,
-    hideGitIgnored: () => value().hideGitIgnored,
-    editorPath: () => value().editorPath,
-    editorOpensText: () => value().editorOpensText,
-    showExtensions: () => value().showExtensions,
-    autoView: () => value().autoView,
-    confirmMoveFolders: () => value().confirmMoveFolders,
-    iconScale: () => Math.min(140, Math.max(80, value().iconScale)),
-    uiFont: () => value().uiFont,
-    googleFonts: () => value().googleFonts,
-    welcomeSeen: () => value().welcomeSeen,
-    lastSeenVersion: () => value().lastSeenVersion,
-    iconWeight: () => Math.min(ICON_WEIGHT_MAX, Math.max(ICON_WEIGHT_MIN, value().iconWeight)),
-    iconFill: () => value().iconFill,
-    iconStyle: (): IconStyle => (["outlined", "rounded", "sharp"].includes(value().iconStyle) ? value().iconStyle : "outlined"),
-    notifyDone: () => value().notifyDone,
-    keepAwake: () => value().keepAwake,
-    lastUpdateCheck: () => value().lastUpdateCheck,
-    bentoHideNames: () => value().bentoHideNames,
-    bentoShowTags: () => value().bentoShowTags,
-    windowCorners: () => value().windowCorners,
-    windowControls: () => value().windowControls,
-    windowControlsSide: () => value().windowControlsSide,
+    pinnedActions: () => value.pinnedActions,
+    startFolder: () => value.startFolder,
+    startPath: () => value.startPath,
+    confirmRecycle: () => value.confirmRecycle,
+    autoFolderSizes: () => value.autoFolderSizes,
+    showThumbnails: () => value.showThumbnails,
+    shellIcons: () => value.shellIcons,
+    terminalShell: () => value.terminalShell,
+    motion: () => value.motion,
+    tooltips: () => value.tooltips,
+    tooltipDelayMs: () => Math.max(0, Math.min(5000, Math.round(value.tooltipDelayMs))),
+    showHints: () => value.showHints,
+    shelfAutoOpen: () => value.shelfAutoOpen,
+    showPinned: () => value.showPinned,
+    showRecent: () => value.showRecent,
+    sidebarNamesOnly: () => value.sidebarNamesOnly,
+    updateMode: () => value.updateMode,
+    keepInTray: () => value.keepInTray,
+    summonKey: () => summonKeyOf(value.summonKey),
+    dialogAssist: () => value.dialogAssist,
+    dialogAssistExclude: () => value.dialogAssistExclude,
+    catchExplorer: () => value.catchExplorer,
+    catchWinE: () => value.catchWinE,
+    fileColumns: () => value.fileColumns,
+    columnWidths: () => value.columnWidths,
+    hideGitIgnored: () => value.hideGitIgnored,
+    editorPath: () => value.editorPath,
+    editorOpensText: () => value.editorOpensText,
+    showExtensions: () => value.showExtensions,
+    autoView: () => value.autoView,
+    confirmMoveFolders: () => value.confirmMoveFolders,
+    iconScale: () => Math.min(140, Math.max(80, value.iconScale)),
+    uiFont: () => value.uiFont,
+    googleFonts: () => value.googleFonts,
+    welcomeSeen: () => value.welcomeSeen,
+    lastSeenVersion: () => value.lastSeenVersion,
+    iconWeight: () => Math.min(ICON_WEIGHT_MAX, Math.max(ICON_WEIGHT_MIN, value.iconWeight)),
+    iconFill: () => value.iconFill,
+    iconStyle: (): IconStyle => (["outlined", "rounded", "sharp"].includes(value.iconStyle) ? value.iconStyle : "outlined"),
+    notifyDone: () => value.notifyDone,
+    keepAwake: () => value.keepAwake,
+    lastUpdateCheck: () => value.lastUpdateCheck,
+    bentoHideNames: () => value.bentoHideNames,
+    bentoShowTags: () => value.bentoShowTags,
+    windowCorners: () => value.windowCorners,
+    windowControls: () => value.windowControls,
+    windowControlsSide: () => value.windowControlsSide,
     /** Updates any settings at once; unknown keys and wrongly typed values are ignored. */
     set: (patch: Partial<Settings>) => update(sanitizeSettings(patch)),
     /** Every setting back to a fresh install's. */
     reset: () => update({ ...DEFAULTS }),
     /** A JSON copy of every setting, for export. */
-    snapshot: (): Settings => value(),
-    toggleTerminal: () => update({ terminalOpen: !value().terminalOpen }),
-    toggleTerminalSync: () => update({ terminalSync: !value().terminalSync }),
-    toggleCommits: () => update({ showCommits: !value().showCommits }),
+    snapshot: (): Settings => ({ ...unwrap(value) }),
+    toggleTerminal: () => update({ terminalOpen: !value.terminalOpen }),
+    toggleTerminalSync: () => update({ terminalSync: !value.terminalSync }),
+    toggleCommits: () => update({ showCommits: !value.showCommits }),
     setTheme: (theme: string) => update({ theme }),
     setCustomThemes: (customThemes: Theme[]) => update({ customThemes: sanitizeThemes(customThemes) }),
     setAccent: (accent: string | null) => update({ accent }),
     setUiScale: (uiScale: number) => update({ uiScale }),
     setDensity: (density: Density) => update({ density, densityRow: 0 }),
-    togglePinned: (label: string) => update({ pinnedActions: value().pinnedActions.includes(label) ? value().pinnedActions.filter((l) => l !== label) : [...value().pinnedActions, label] }),
-    toggleInspector: () => update({ inspectorOpen: !value().inspectorOpen }),
-    toggleVerify: () => update({ verifyCopies: !value().verifyCopies }),
+    togglePinned: (label: string) => update({ pinnedActions: value.pinnedActions.includes(label) ? value.pinnedActions.filter((l) => l !== label) : [...value.pinnedActions, label] }),
+    toggleInspector: () => update({ inspectorOpen: !value.inspectorOpen }),
+    toggleVerify: () => update({ verifyCopies: !value.verifyCopies }),
     setSpeedLimit: (speedLimit: number | null) => update({ speedLimit }),
-    toggleHidden: () => update({ showHidden: !value().showHidden }),
-    toggleSidebar: () => update({ sidebarOpen: !value().sidebarOpen }),
-    toggleVim: () => update({ vimMode: !value().vimMode }),
+    toggleHidden: () => update({ showHidden: !value.showHidden }),
+    toggleSidebar: () => update({ sidebarOpen: !value.sidebarOpen }),
+    toggleVim: () => update({ vimMode: !value.vimMode }),
   };
 });

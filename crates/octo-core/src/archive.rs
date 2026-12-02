@@ -209,7 +209,11 @@ pub fn entries(archive: &Path) -> Result<Arc<Vec<ArchiveEntry>>> {
         return Ok(list.clone());
     }
     let mut all: BTreeMap<String, ArchiveEntry> = BTreeMap::new();
+    const MAX_ENTRIES: usize = 250_000;
     for_each(archive, |e, _| {
+        if all.len() >= MAX_ENTRIES {
+            return false;
+        }
         if e.path.is_empty() {
             return true;
         }
@@ -293,6 +297,24 @@ fn below<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     if rest.is_empty() { Some("") } else { rest.strip_prefix('\\') }
 }
 
+/// Propagates the Mark-of-the-Web `Zone.Identifier` stream from `src` to `dst` if present.
+pub fn copy_motw(src: &Path, dst: &Path) {
+    #[cfg(windows)]
+    {
+        let mut src_ads = src.as_os_str().to_os_string();
+        src_ads.push(":Zone.Identifier");
+        if let Ok(bytes) = std::fs::read(src_ads) {
+            let mut dst_ads = dst.as_os_str().to_os_string();
+            dst_ads.push(":Zone.Identifier");
+            let _ = std::fs::write(dst_ads, bytes);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (src, dst);
+    }
+}
+
 /// Extracts the given items (files or folders, as inner paths) into `dest`.
 /// Each item lands as `dest\<item name>`, numbered if that name is taken.
 pub fn extract(
@@ -302,6 +324,8 @@ pub fn extract(
     cancel: &CancelToken,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<ExtractReport> {
+    const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
     let mut report = ExtractReport::default();
     // Map each selected item to its target folder or file name.
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
@@ -314,6 +338,10 @@ pub fn extract(
         };
         // An item inside another selected folder comes along with that folder.
         if roots.iter().any(|(r, _)| below(&entry.path, r).is_some()) || items.iter().any(|o| norm(o).len() < item.len() && below(&item, &norm(o)).is_some()) {
+            continue;
+        }
+        if crate::names::validate_name(entry.name()).is_err() {
+            report.errors.push((item.clone(), "unsafe entry name skipped".into()));
             continue;
         }
         let target = unique_path(dest, entry.name(), entry.is_dir);
@@ -350,15 +378,29 @@ pub fn extract(
             }
             return true;
         }
+        let remaining_total = MAX_TOTAL_BYTES.saturating_sub(report.bytes);
+        if remaining_total == 0 {
+            report.errors.push((e.path.clone(), "extraction size limit reached".into()));
+            return false;
+        }
+        let cap = MAX_FILE_BYTES.min(remaining_total);
         let write = (|| -> std::io::Result<u64> {
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let mut file = File::create(&out)?;
-            std::io::copy(r, &mut file)
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)?;
+            let mut limited = r.take(cap + 1);
+            let n = std::io::copy(&mut limited, &mut file)?;
+            if n > cap {
+                drop(file);
+                let _ = std::fs::remove_file(&out);
+                return Err(std::io::Error::other("decompressed entry exceeds safety limit"));
+            }
+            Ok(n)
         })();
         match write {
             Ok(n) => {
+                copy_motw(archive, &out);
                 report.files += 1;
                 report.bytes += n;
                 on_progress(report.bytes, total);

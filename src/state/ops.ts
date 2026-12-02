@@ -154,7 +154,10 @@ export const ops = createRoot(() => {
   };
 
   const patch = (key: number, fn: (o: OpView) => OpView) => setList((l) => l.map((o) => (o.key === key ? fn(o) : o)));
-  const dismiss = (key: number) => setList((l) => l.filter((o) => o.key !== key));
+  const dismiss = (key: number) => {
+    requests.delete(key);
+    setList((l) => l.filter((o) => o.key !== key));
+  };
   const record = (a: UndoAction) => {
     // A folder's emoji icon goes with it when it is renamed or moved.
     if (a.kind === "move") for (const [from, to] of a.pairs) folderIcons.move(from, to);

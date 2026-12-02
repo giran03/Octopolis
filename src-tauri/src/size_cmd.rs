@@ -502,19 +502,28 @@ pub async fn folder_sizes(app: tauri::AppHandle, tab_id: String, dir: String, on
     let state: State<'_, SizesState> = app.state();
     {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        if let Some(prev) = running.insert(tab_id, cancel.clone()) {
+        if dir.is_empty() {
+            if let Some(prev) = running.remove(&tab_id) {
+                prev.cancel();
+            }
+            return Ok(());
+        }
+        if let Some(prev) = running.insert(tab_id.clone(), cancel.clone()) {
             prev.cancel();
         }
-    }
-    if dir.is_empty() {
-        return Ok(());
     }
     let index = state.index.clone();
     let saved = state.saved.clone();
     let file = crate::cache_cmd::resolve_cache_dir(&app)?.join(SAVE_FILE);
     crate::off_main(move || {
         saved.lock().unwrap_or_else(|e| e.into_inner()).load(file);
-        run(PathBuf::from(dir), cancel, on_size, index, saved)
+        let res = run(PathBuf::from(dir), cancel.clone(), on_size, index, saved);
+        let state = app.state::<SizesState>();
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(&tab_id).is_some_and(|t| t.is_cancelled() == cancel.is_cancelled()) {
+            running.remove(&tab_id);
+        }
+        res
     })
     .await
 }
@@ -603,8 +612,10 @@ fn child_under(root: &Path, path: &Path) -> Option<String> {
 fn follow(dir: PathBuf, cancel: CancelToken, on_size: Channel<SizeDto>, index: Arc<SizeIndex>, saved: Arc<Mutex<Saved>>, rx: mpsc::Receiver<PathBuf>, _watcher: RecommendedWatcher) {
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut first_change: Option<Instant> = None;
+    let mut saved_dirty = false;
     while !cancel.is_cancelled() {
-        match rx.recv_timeout(QUIET) {
+        let wait = if pending.is_empty() && !saved_dirty { Duration::from_secs(2) } else { QUIET };
+        match rx.recv_timeout(wait) {
             Ok(path) => {
                 first_change.get_or_insert_with(Instant::now);
                 pending.insert(path);
@@ -617,13 +628,17 @@ fn follow(dir: PathBuf, cancel: CancelToken, on_size: Channel<SizeDto>, index: A
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if pending.is_empty() {
-            saved.lock().unwrap_or_else(|e| e.into_inner()).flush(false);
+            if saved_dirty {
+                saved.lock().unwrap_or_else(|e| e.into_inner()).flush(false);
+                saved_dirty = false;
+            }
             continue;
         }
         let changed: Vec<PathBuf> = pending.drain().collect();
         first_change = None;
         apply_changes(&dir, &cancel, &on_size, &index, &saved, &changed);
         saved.lock().unwrap_or_else(|e| e.into_inner()).flush(false);
+        saved_dirty = true;
     }
 }
 

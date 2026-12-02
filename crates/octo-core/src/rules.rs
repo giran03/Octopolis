@@ -83,7 +83,7 @@ fn walk(dir: &Path, c: &Criteria, now_ms: i64, out: &mut Vec<Match>) {
         }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if meta.file_type().is_symlink() {
+        if crate::ops::is_symlink_or_junction(&path, &meta) {
             continue;
         }
         if meta.is_dir() {

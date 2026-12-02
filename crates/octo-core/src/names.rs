@@ -49,14 +49,15 @@ fn split_ext(name: &str, is_dir: bool) -> (&str, &str) {
 
 /// Returns `dir/name`, or the first free `dir/name (N).ext` if it is taken.
 pub fn unique_path(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    let free = |p: &Path| p.symlink_metadata().is_err();
     let first = dir.join(name);
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
     let (stem, ext) = split_ext(name, is_dir);
     (2u32..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| free(p))
         .expect("an unbounded counter always finds a free name")
 }
 
@@ -96,5 +97,16 @@ mod tests {
         assert_eq!(unique_path(tmp.path(), "v1.2", true), tmp.path().join("v1.2 (2)"));
         std::fs::write(tmp.path().join(".env"), b"").unwrap();
         assert_eq!(unique_path(tmp.path(), ".env", false), tmp.path().join(".env (2)"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unique_path_does_not_overwrite_dangling_junction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing_target");
+        let link = tmp.path().join("dangling");
+        if junction::create(&missing, &link).is_ok() {
+            assert_eq!(unique_path(tmp.path(), "dangling", true), tmp.path().join("dangling (2)"));
+        }
     }
 }

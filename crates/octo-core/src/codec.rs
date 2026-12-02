@@ -61,11 +61,15 @@ impl BatchEncoder {
         self.buf[4..8].copy_from_slice(&flags.to_le_bytes());
         let capacity = self.buf.capacity();
         self.count = 0;
-        std::mem::replace(&mut self.buf, {
-            let mut next = Vec::with_capacity(capacity);
-            next.extend_from_slice(&[0u8; HEADER_LEN]);
-            next
-        })
+        if final_batch {
+            std::mem::take(&mut self.buf)
+        } else {
+            std::mem::replace(&mut self.buf, {
+                let mut next = Vec::with_capacity(capacity);
+                next.extend_from_slice(&[0u8; HEADER_LEN]);
+                next
+            })
+        }
     }
 }
 

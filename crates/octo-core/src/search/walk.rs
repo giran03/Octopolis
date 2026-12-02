@@ -27,7 +27,7 @@ pub fn build(root: &Path, cancel: &CancelToken, scanned: &AtomicU64) -> Result<I
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let mut index = Index::new(root.to_path_buf());
+    let mut index = Index::with_capacity(root.to_path_buf(), scanned.load(Ordering::Relaxed) as usize);
     flatten(&mut index, tree, ROOT);
     Ok(index)
 }
@@ -55,10 +55,10 @@ fn scan(dir: &Path, cancel: &CancelToken, scanned: &AtomicU64) -> Node {
 fn flatten(index: &mut Index, node: Node, parent: u32) {
     index.unreadable += node.unreadable;
     let first = index.len() as u32;
-    for e in &node.entries {
+    for e in node.entries {
         let kind = e.kind;
         let size = if kind == EntryKind::Dir { 0 } else { e.size };
-        index.push(&e.name, parent, kind, e.attrs, size, e.modified_ms);
+        index.push_owned(e.name.into_boxed_str(), parent, kind, e.attrs, size, e.modified_ms);
     }
     for (pos, child) in node.children {
         flatten(index, child, first + pos as u32);

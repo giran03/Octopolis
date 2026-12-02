@@ -143,6 +143,7 @@ pub async fn search(
         q.tagged = Some(std::sync::Arc::new(crate::tools_cmd::with_tags(&app, |t| (t.keys_with_tag(&tag), false))?));
     }
     let cancel = CancelToken::default();
+    let tab_id_cleanup = tab_id.clone();
     {
         let state = app.state::<SearchState>();
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
@@ -158,21 +159,28 @@ pub async fn search(
             app.state::<SearchState>().enforce_budget(&root.to_string_lossy().to_lowercase());
         }
         let result = rank::run(&built.index, &q, RESULT_LIMIT, &cancel);
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
+        let res = if cancel.is_cancelled() {
+            Err("cancelled".into())
+        } else {
+            stream_hits(&built.index, &result.hits, &on_batch, &cancel)?;
+            Ok(SearchSummary {
+                matched: result.matched,
+                shown: result.hits.len(),
+                indexed: built.index.len(),
+                mode: match built.mode {
+                    IndexMode::Usn => "usn",
+                    IndexMode::Walk => "walk",
+                },
+                index_ms,
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+        };
+        if let Ok(mut running) = app.state::<SearchState>().running.lock()
+            && running.get(&tab_id_cleanup).is_some_and(|t| t.is_cancelled() == cancel.is_cancelled())
+        {
+            running.remove(&tab_id_cleanup);
         }
-        stream_hits(&built.index, &result.hits, &on_batch)?;
-        Ok(SearchSummary {
-            matched: result.matched,
-            shown: result.hits.len(),
-            indexed: built.index.len(),
-            mode: match built.mode {
-                IndexMode::Usn => "usn",
-                IndexMode::Walk => "walk",
-            },
-            index_ms,
-            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-        })
+        res
     })
     .await
 }
@@ -236,16 +244,19 @@ fn ensure_index(
     // cancelling an older search must not abort it.
     let build_token = CancelToken::default();
     let scanned = AtomicU64::new(0);
-    let done = AtomicBool::new(false);
+    let done = (Mutex::new(false), std::sync::Condvar::new());
     let result = std::thread::scope(|s| {
         s.spawn(|| {
-            while !done.load(Ordering::Relaxed) {
+            let mut guard = done.0.lock().unwrap_or_else(|e| e.into_inner());
+            while !*guard {
                 let _ = on_progress.send(scanned.load(Ordering::Relaxed));
-                std::thread::sleep(PROGRESS_EVERY);
+                let (g, _) = done.1.wait_timeout(guard, PROGRESS_EVERY).unwrap_or_else(|e| e.into_inner());
+                guard = g;
             }
         });
         let r = search::build_index(root, &build_token, &scanned);
-        done.store(true, Ordering::Relaxed);
+        *done.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        done.1.notify_all();
         r
     });
     let (index, mode) = result.map_err(|e| e.to_string())?;
@@ -273,10 +284,13 @@ fn start_watcher(slot: &Slot, root: &Path) {
 }
 
 /// Sends hits as listing batches whose names are paths relative to the root.
-fn stream_hits(index: &Index, hits: &[rank::Hit], channel: &Channel<InvokeResponseBody>) -> Result<(), String> {
+fn stream_hits(index: &Index, hits: &[rank::Hit], channel: &Channel<InvokeResponseBody>, cancel: &CancelToken) -> Result<(), String> {
     let mut enc = BatchEncoder::with_capacity(256 * 1024);
     let mut units: Vec<u16> = Vec::with_capacity(260);
     for (n, hit) in hits.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
         let i = hit.index as usize;
         let mut size = index.sizes[i];
         if size == u64::MAX {

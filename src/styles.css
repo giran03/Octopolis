@@ -1003,7 +1003,7 @@ kbd.recording {
   grid-template-columns: var(--cols);
   align-items: center;
   border-radius: 5px;
-  will-change: transform;
+  contain: layout style paint;
 }
 
 .row:hover {

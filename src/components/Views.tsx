@@ -58,7 +58,7 @@ function useEntries(props: Omit<ViewProps, "onReady">) {
   const tab = () => props.tab;
   const [hot, setHot] = createSignal<string | null>(null);
   const [copy, setCopy] = createSignal(false);
-  onDragReset(() => setHot(null));
+  onCleanup(onDragReset(() => setHot(null)));
 
   const entryAt = (pos: number) => tab().view()[pos];
   const isRenaming = (pos: number) => {
@@ -118,7 +118,13 @@ function useEntries(props: Omit<ViewProps, "onReady">) {
     e.preventDefault();
     e.stopPropagation();
     if (carriesPaths(dt)) {
-      const paths: string[] = JSON.parse(dragRaw(dt) || "[]");
+      let paths: string[] = [];
+      try {
+        const parsed: unknown = JSON.parse(dragRaw(dt) || "[]");
+        if (Array.isArray(parsed)) paths = parsed.filter((x): x is string => typeof x === "string");
+      } catch {
+        return;
+      }
       A.dropPaths(paths, dest, e.ctrlKey, dragState.archive, !!tab().archive());
     } else if (isExternalDrag(e.dataTransfer)) void A.dropExternal(tab(), dest, readDrop(e.dataTransfer as DataTransfer));
   };

@@ -486,3 +486,26 @@ fn remove_empty_dir_keeps_folders_with_content() {
     remove_empty_dir(&d).unwrap();
     assert!(!d.exists());
 }
+
+#[test]
+fn permanent_delete_rejects_drive_root() {
+    let (report, _) = run_op(Operation::Delete { paths: vec![PathBuf::from(r"C:\")], permanent: true }, Conflict::Skip);
+    assert_eq!(report.errors.len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn permanent_delete_removes_junction_without_touching_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let victim = target.join("keep.txt");
+    fs::write(&victim, b"safe").unwrap();
+    let link = create_link(LinkKind::Junction, &target, tmp.path()).unwrap();
+    assert!(is_junction(&link));
+
+    let (report, _) = run_op(Operation::Delete { paths: vec![link.clone()], permanent: true }, Conflict::Skip);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(link.symlink_metadata().is_err(), "junction itself should be removed");
+    assert!(victim.exists(), "junction target contents must remain untouched");
+}

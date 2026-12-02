@@ -2,6 +2,18 @@
 
 ## [0.1.6] - Unreleased
 
+### Added
+
+- **Ready right after sign-in**: While Use Octopolis instead of File Explorer is on, Octopolis starts hidden when you sign in, through a Task Scheduler logon task with no delay and above-normal priority, so the first Win+E or folder you open is already running. Turning the setting off removes the task.
+
+### Changed
+
+- **Open folders aren't opened twice**: Opening a folder in a new tab, from the palette, or from outside the app now switches to the tab that already shows it, in any pane, instead of opening a second copy. Duplicate tab and New tab still make a copy.
+
+### Fixed
+
+- **Blank window after start**: If the web engine behind the window crashed, the window could stay empty until you restarted the app. Octopolis now restarts itself when that happens.
+
 ## [0.1.5] - 2026-11-21
 
 ### Added

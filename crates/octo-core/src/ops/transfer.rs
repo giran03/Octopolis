@@ -149,7 +149,7 @@ fn measure(ctx: &mut Ctx<'_>, sources: &[PathBuf]) {
     fn walk(p: &Path, bytes: &mut u64, items: &mut u64) {
         let Ok(meta) = p.symlink_metadata() else { return };
         *items += 1;
-        if meta.is_dir() && !meta.is_symlink() {
+        if meta.is_dir() && !super::links::is_symlink_or_junction(p, &meta) {
             for child in fs::read_dir(p).into_iter().flatten().flatten() {
                 walk(&child.path(), bytes, items);
             }
@@ -175,15 +175,15 @@ fn copy_tree(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, conflict: Conflict) {
         Err(e) => return ctx.fail(src, crate::Error::io(src, e)),
     };
     ctx.progress.current = Some(src.into());
-    if meta.is_symlink() {
+    if super::links::is_symlink_or_junction(src, &meta) {
         // Links are copied as links to the same target, never followed.
         ctx.progress.done_items += 1;
-        if dst.symlink_metadata().is_ok() {
+        if let Ok(dst_meta) = dst.symlink_metadata() {
             if conflict != Conflict::Overwrite {
                 ctx.report.skipped.push(src.into());
                 return ctx.emit(false);
             }
-            let _ = if dst.is_dir() { fs::remove_dir(dst) } else { fs::remove_file(dst) };
+            let _ = if super::links::is_dir_entry(&dst_meta) { fs::remove_dir(dst) } else { fs::remove_file(dst) };
         }
         if let Err(e) = super::links::recreate(src, dst) {
             ctx.fail(src, e);
@@ -191,7 +191,7 @@ fn copy_tree(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, conflict: Conflict) {
         return ctx.emit(false);
     }
     if !meta.is_dir() {
-        if dst.exists() && conflict != Conflict::Overwrite {
+        if dst.symlink_metadata().is_ok() && conflict != Conflict::Overwrite {
             ctx.report.skipped.push(src.into());
         } else if let Err(e) = copy_file(ctx, src, dst, meta.len()) {
             ctx.fail(src, crate::Error::io(src, e));

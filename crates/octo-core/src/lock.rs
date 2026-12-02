@@ -53,54 +53,58 @@ mod imp {
         if code.is_ok() { Ok(()) } else { Err(Error::io(PathBuf::from(what), std::io::Error::from_raw_os_error(code.0 as i32))) }
     }
 
+    struct RmSession(u32);
+    impl Drop for RmSession {
+        fn drop(&mut self) {
+            // SAFETY: ends the session started by RmStartSession.
+            let _ = unsafe { RmEndSession(self.0) };
+        }
+    }
+
     pub fn who_locks(files: &[PathBuf]) -> Result<Vec<Locker>> {
         let mut session = 0u32;
         let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
         // SAFETY: out-parameters are valid for the duration of the call.
         check(unsafe { RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())) }, "Restart Manager")?;
-        let result = (|| {
-            let wide: Vec<Vec<u16>> = files.iter().map(|f| f.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()).collect();
-            let ptrs: Vec<PCWSTR> = wide.iter().map(|w| PCWSTR(w.as_ptr())).collect();
-            // SAFETY: `ptrs` points into `wide`, which outlives the call.
-            check(unsafe { RmRegisterResources(session, Some(&ptrs), None, None) }, "Restart Manager")?;
-            let mut needed = 0u32;
-            let mut count = 0u32;
-            let mut reasons = 0u32;
-            let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
-            for _ in 0..4 {
-                count = infos.len() as u32;
-                // SAFETY: the buffer holds `count` RM_PROCESS_INFO entries.
-                let r = unsafe {
-                    RmGetList(session, &mut needed, &mut count, if infos.is_empty() { None } else { Some(infos.as_mut_ptr()) }, &mut reasons)
-                };
-                if r == ERROR_MORE_DATA {
-                    infos = vec![RM_PROCESS_INFO::default(); needed as usize + 4];
-                    continue;
-                }
-                check(r, "Restart Manager")?;
-                break;
+        let _guard = RmSession(session);
+        let wide: Vec<Vec<u16>> = files.iter().map(|f| f.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()).collect();
+        let ptrs: Vec<PCWSTR> = wide.iter().map(|w| PCWSTR(w.as_ptr())).collect();
+        // SAFETY: `ptrs` points into `wide`, which outlives the call.
+        check(unsafe { RmRegisterResources(session, Some(&ptrs), None, None) }, "Restart Manager")?;
+        let mut needed = 0u32;
+        let mut count = 0u32;
+        let mut reasons = 0u32;
+        let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
+        for _ in 0..4 {
+            count = infos.len() as u32;
+            // SAFETY: the buffer holds `count` RM_PROCESS_INFO entries.
+            let r = unsafe {
+                RmGetList(session, &mut needed, &mut count, if infos.is_empty() { None } else { Some(infos.as_mut_ptr()) }, &mut reasons)
+            };
+            if r == ERROR_MORE_DATA {
+                infos = vec![RM_PROCESS_INFO::default(); needed as usize + 4];
+                continue;
             }
-            infos.truncate(count as usize);
-            Ok(infos
-                .iter()
-                .map(|i| {
-                    let len = i.strAppName.iter().position(|&c| c == 0).unwrap_or(i.strAppName.len());
-                    #[allow(non_upper_case_globals)]
-                    let kind = match i.ApplicationType {
-                        RmMainWindow | RmOtherWindow => "app",
-                        RmService => "service",
-                        RmExplorer => "explorer",
-                        RmConsole => "console",
-                        RmCritical => "critical",
-                        _ => "other",
-                    };
-                    Locker { pid: i.Process.dwProcessId, name: String::from_utf16_lossy(&i.strAppName[..len]), kind }
-                })
-                .collect())
-        })();
-        // SAFETY: ends the session started above.
-        let _ = unsafe { RmEndSession(session) };
-        result
+            check(r, "Restart Manager")?;
+            break;
+        }
+        infos.truncate(count as usize);
+        Ok(infos
+            .iter()
+            .map(|i| {
+                let len = i.strAppName.iter().position(|&c| c == 0).unwrap_or(i.strAppName.len());
+                #[allow(non_upper_case_globals)]
+                let kind = match i.ApplicationType {
+                    RmMainWindow | RmOtherWindow => "app",
+                    RmService => "service",
+                    RmExplorer => "explorer",
+                    RmConsole => "console",
+                    RmCritical => "critical",
+                    _ => "other",
+                };
+                Locker { pid: i.Process.dwProcessId, name: String::from_utf16_lossy(&i.strAppName[..len]), kind }
+            })
+            .collect())
     }
 
     pub fn kill(pid: u32) -> Result<()> {

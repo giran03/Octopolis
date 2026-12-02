@@ -20,12 +20,11 @@ import { samePath } from "./lib/paths";
 import { parsePreset } from "./lib/session";
 import { currentIconColors, renderAppIcon } from "./lib/appIcon";
 import { setAppIcon } from "./lib/ipc";
-import { BUILT_IN_THEMES, DENSITIES, THEME_TOKENS } from "./lib/themes";
+import { BUILT_IN_THEMES, DENSITIES, isColor, THEME_TOKENS } from "./lib/themes";
 import { onKeyDown, onMouseNav } from "./keys";
 import { loadJson, saveJson, settings } from "./state/settings";
 import { rules } from "./state/rules";
 import { ops } from "./state/ops";
-import changelog from "../CHANGELOG.md?raw";
 import { VERSION } from "./lib/app";
 import { whatsNewText } from "./lib/whatsNew";
 import { sidebar } from "./state/sidebar";
@@ -58,7 +57,8 @@ function applyTheme() {
     delete root.dataset.theme;
     root.style.removeProperty("color-scheme");
   }
-  if (settings.accent()) root.style.setProperty("--accent", settings.accent()!);
+  const accent = settings.accent();
+  if (accent && isColor(accent)) root.style.setProperty("--accent", accent);
   root.dataset.density = settings.density();
   root.dataset.windowCorners = settings.windowCorners();
   root.classList.toggle("sidebar-names-only", settings.rowPx() <= DENSITIES.compact || settings.sidebarNamesOnly());
@@ -115,8 +115,9 @@ async function openLaunchTargets(args: readonly string[]) {
         if (r.select) void current.navigate(r.dir, [r.select]);
         continue;
       }
-      workspace.newTab(workspace.activePaneId(), r.dir);
-      if (r.select) void workspace.activeTab()?.navigate(r.dir, [r.select]);
+      // Open in another tab or pane: go there instead of opening a second copy.
+      const existing = workspace.openFolder(workspace.activePaneId(), r.dir);
+      if (r.select) void (existing ?? workspace.activeTab())?.navigate(r.dir, [r.select]);
     } catch (e) {
       ui.toast(`Couldn't open ${raw}: ${errorText(e)}`);
     }
@@ -168,10 +169,17 @@ export function App() {
     if (path) saveJson(LAST_PATH_KEY, path);
   });
   // ...and every pane and tab, so "Where I left off" brings the whole session back.
+  let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushSession = () => {
+    if (workspace.activePaneId() !== "none") saveJson(SESSION_KEY, workspace.snapshotLayout());
+  };
   createEffect(() => {
     if (workspace.activePaneId() === "none") return;
-    saveJson(SESSION_KEY, workspace.snapshotLayout());
+    workspace.layout();
+    clearTimeout(sessionTimer);
+    sessionTimer = setTimeout(flushSession, 300);
   });
+  onCleanup(() => clearTimeout(sessionTimer));
 
   // Startup budget: log when the first folder's rows are on screen.
   let markedFirstRows = false;
@@ -190,12 +198,18 @@ export function App() {
     if (!settings.welcomeSeen()) {
       setTimeout(() => ui.setWelcomeOpen(true), 1500);
       settings.set({ lastSeenVersion: VERSION }); // a fresh install has nothing "new" to announce
-    } else {
-      // After an update: list what changed since the last version the user saw.
-      const text = whatsNewText(changelog, settings.lastSeenVersion(), VERSION);
-      if (text) setTimeout(() => ui.setWhatsNewText(text), 1500);
-      else if (settings.lastSeenVersion() !== VERSION) settings.set({ lastSeenVersion: VERSION });
+    } else if (settings.lastSeenVersion() !== VERSION) {
+      // After an update: dynamically load changelog only when needed.
+      import("../CHANGELOG.md?raw")
+        .then(({ default: changelog }) => {
+          const text = whatsNewText(changelog, settings.lastSeenVersion(), VERSION);
+          if (text) setTimeout(() => ui.setWhatsNewText(text), 1500);
+          else settings.set({ lastSeenVersion: VERSION });
+        })
+        .catch(() => undefined);
     }
+    window.addEventListener("beforeunload", flushSession);
+    onCleanup(() => window.removeEventListener("beforeunload", flushSession));
     window.addEventListener("keydown", onKeyDown);
     const preventBrowserShortcuts = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();

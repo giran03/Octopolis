@@ -18,6 +18,12 @@ pub struct Needle {
     finder: Option<memchr::memmem::Finder<'static>>,
 }
 
+#[derive(Default)]
+pub struct Scratch {
+    read_buf: Vec<u8>,
+    lower_buf: Vec<u8>,
+}
+
 impl Needle {
     pub fn new(text: &str) -> Self {
         let lower = text.to_lowercase();
@@ -25,25 +31,45 @@ impl Needle {
         Self { lower, finder }
     }
 
-    fn in_chunk(&self, chunk: &[u8]) -> bool {
+    fn in_chunk(&self, chunk: &[u8], lower_buf: &mut Vec<u8>) -> bool {
         match &self.finder {
-            Some(f) => f.find(&chunk.to_ascii_lowercase()).is_some(),
+            Some(f) => {
+                lower_buf.clear();
+                lower_buf.extend(chunk.iter().map(|b| b.to_ascii_lowercase()));
+                f.find(lower_buf).is_some()
+            }
             None => String::from_utf8_lossy(chunk).to_lowercase().contains(&self.lower),
         }
     }
 
     /// Whether the text occurs in the file. Unreadable and binary files never match.
     pub fn found_in(&self, path: &Path) -> bool {
+        let mut scratch = Scratch::default();
+        self.found_in_with(path, &mut scratch, &crate::ops::CancelToken::default())
+    }
+
+    /// Reusable-buffer, cancellable variant of [`Self::found_in`].
+    pub fn found_in_with(&self, path: &Path, scratch: &mut Scratch, cancel: &crate::ops::CancelToken) -> bool {
         if self.lower.is_empty() {
             return true;
+        }
+        if cancel.is_cancelled() {
+            return false;
         }
         let Ok(mut file) = File::open(path) else { return false };
         // Chunks overlap by the needle's length so a match across a boundary is found.
         let overlap = self.lower.len().saturating_sub(1);
-        let mut buf = vec![0u8; CHUNK + overlap];
+        let needed = CHUNK + overlap;
+        if scratch.read_buf.len() < needed {
+            scratch.read_buf.resize(needed, 0);
+        }
+        let buf = &mut scratch.read_buf[..needed];
         let mut carried = 0usize;
         let mut first = true;
         loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
             let n = match file.read(&mut buf[carried..]) {
                 Ok(0) => return false,
                 Ok(n) => n,
@@ -56,7 +82,7 @@ impl Needle {
                     return false;
                 }
             }
-            if self.in_chunk(&buf[..filled]) {
+            if self.in_chunk(&buf[..filled], &mut scratch.lower_buf) {
                 return true;
             }
             let keep = overlap.min(filled);

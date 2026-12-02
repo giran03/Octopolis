@@ -94,12 +94,12 @@ export function Inspector() {
     release();
   });
 
-  async function loadMediaBytes(t: Target, mine: number) {
+  async function loadMediaBytes(t: Target, mine: number, keepBytes: boolean) {
     setVideoLoading(true);
     try {
       const buf = await readBytes(t.path);
       if (mine !== token) return;
-      setBytes(buf);
+      if (keepBytes) setBytes(buf);
       const type = MIME[extensionOf(t.name)] ?? "application/octet-stream";
       setBlobUrl(URL.createObjectURL(new Blob([buf], { type })));
     } catch (e) {
@@ -124,7 +124,7 @@ export function Inspector() {
       setPreview(p);
       // Videos default to thumbnail only; bytes are loaded on demand if switched to Playback.
       if (["image", "svg", "pdf", "audio", "model", "font"].includes(p.kind)) {
-        await loadMediaBytes(t, mine);
+        await loadMediaBytes(t, mine, p.kind === "audio" || p.kind === "model" || p.kind === "font");
       }
     } catch (e) {
       if (mine === token) setError(errorText(e));
@@ -135,7 +135,7 @@ export function Inspector() {
     setVideoMode(mode);
     const t = target();
     if (mode === "play" && t && preview()?.kind === "video" && !blobUrl() && !videoLoading()) {
-      void loadMediaBytes(t, token);
+      void loadMediaBytes(t, token, false);
     }
   };
 
@@ -768,16 +768,18 @@ function ModelView(props: { data: ArrayBuffer; name: string }) {
   let canvas!: HTMLCanvasElement;
   const [info, setInfo] = createSignal("");
   let mesh: Mesh | null = null;
+  let meshBounds: ReturnType<typeof boundsOf> | null = null;
   let yaw = 0.6;
   let pitch = -0.4;
   let zoom = 1;
+  let rafId = 0;
 
   function draw() {
-    if (!mesh) return;
+    if (!mesh || !meshBounds) return;
     const g = canvas.getContext("2d")!;
     const { width: W, height: H } = canvas;
     g.clearRect(0, 0, W, H);
-    const { center, radius } = boundsOf(mesh);
+    const { center, radius } = meshBounds;
     const scale = (Math.min(W, H) * 0.45 * zoom) / radius;
     const [cy, sy, cp, sp] = [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)];
     const p = mesh.positions;
@@ -816,9 +818,21 @@ function ModelView(props: { data: ArrayBuffer; name: string }) {
     }
   }
 
+  const scheduleDraw = () => {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      draw();
+    });
+  };
+  onCleanup(() => {
+    if (rafId) cancelAnimationFrame(rafId);
+  });
+
   onMount(() => {
     try {
       mesh = extensionOf(props.name) === "stl" ? parseStl(props.data) : parseObj(new TextDecoder().decode(props.data));
+      meshBounds = boundsOf(mesh);
       setInfo(`${mesh.triangles.toLocaleString()} triangles`);
       draw();
     } catch (e) {
@@ -840,19 +854,21 @@ function ModelView(props: { data: ArrayBuffer; name: string }) {
             yaw += (m.clientX - lx) * 0.01;
             pitch += (m.clientY - ly) * 0.01;
             [lx, ly] = [m.clientX, m.clientY];
-            draw();
+            scheduleDraw();
           };
           const up = () => {
             el.removeEventListener("pointermove", move);
             el.removeEventListener("pointerup", up);
+            el.removeEventListener("pointercancel", up);
           };
           el.addEventListener("pointermove", move);
           el.addEventListener("pointerup", up);
+          el.addEventListener("pointercancel", up);
         }}
         onWheel={(e) => {
           e.preventDefault();
           zoom = Math.min(8, Math.max(0.2, zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
-          draw();
+          scheduleDraw();
         }}
       />
       <p class="muted small">{info()} · drag to rotate, scroll to zoom</p>

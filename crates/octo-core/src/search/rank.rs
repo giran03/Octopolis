@@ -34,12 +34,17 @@ impl SearchResult {
 const ATTR_RECALL: u32 = 0x0040_0000 | 0x0004_0000 | 0x1000;
 
 /// The content filter reads files, so it runs after every cheap filter.
-fn passes_content(ix: &Index, q: &Query, i: usize, needle: &super::content::Needle) -> bool {
-    let _ = q;
+fn passes_content(
+    ix: &Index,
+    i: usize,
+    needle: &super::content::Needle,
+    scratch: &mut super::content::Scratch,
+    cancel: &CancelToken,
+) -> bool {
     ix.kinds[i] == EntryKind::File
         && ix.attrs[i] & ATTR_RECALL == 0
         && (ix.sizes[i] == u64::MAX || ix.sizes[i] <= super::content::MAX_FILE_BYTES)
-        && needle.found_in(&ix.full_path(i as u32))
+        && needle.found_in_with(&ix.full_path(i as u32), scratch, cancel)
 }
 
 fn passes_filters(ix: &Index, q: &Query, i: usize) -> bool {
@@ -51,8 +56,8 @@ fn passes_filters(ix: &Index, q: &Query, i: usize) -> bool {
     let is_file = ix.kinds[i] == EntryKind::File;
     if !q.exts.is_empty() {
         let name = &*ix.names[i];
-        let ext = name.rfind('.').filter(|&p| p > 0).map(|p| name[p + 1..].to_lowercase());
-        if !is_file || !ext.is_some_and(|e| q.exts.contains(&e)) {
+        let ext = name.rfind('.').filter(|&p| p > 0).map(|p| &name[p + 1..]);
+        if !is_file || !ext.is_some_and(|e| q.exts.iter().any(|want| e.eq_ignore_ascii_case(want))) {
             return false;
         }
     }
@@ -87,10 +92,23 @@ fn passes_filters(ix: &Index, q: &Query, i: usize) -> bool {
 pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchResult {
     let text = q.text.trim();
     let needle = q.content.as_deref().map(super::content::Needle::new);
-    let passes = |i: usize| !cancel.is_cancelled() && passes_filters(ix, q, i) && needle.as_ref().is_none_or(|n| passes_content(ix, q, i, n));
     if text.is_empty() {
         // Flat view / pure filter: keep tree order.
-        let all: Vec<u32> = (0..ix.len()).into_par_iter().filter(|&i| passes(i)).map(|i| i as u32).collect();
+        let all: Vec<u32> = (0..ix.len())
+            .into_par_iter()
+            .map_init(super::content::Scratch::default, |scratch, i| {
+                if cancel.is_cancelled() || !passes_filters(ix, q, i) {
+                    return None;
+                }
+                if let Some(n) = &needle
+                    && !passes_content(ix, i, n, scratch, cancel)
+                {
+                    return None;
+                }
+                Some(i as u32)
+            })
+            .flatten()
+            .collect();
         let matched = all.len();
         let hits = all.into_iter().take(limit).map(|index| Hit { index, score: 0 }).collect();
         return SearchResult { hits, matched };
@@ -102,8 +120,8 @@ pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchR
     let mut hits: Vec<Hit> = (0..ix.len())
         .into_par_iter()
         .map_init(
-            || (Matcher::new(Config::DEFAULT.match_paths()), Vec::new()),
-            |(matcher, buf), i| {
+            || (Matcher::new(Config::DEFAULT.match_paths()), Vec::new(), super::content::Scratch::default()),
+            |(matcher, buf, scratch), i| {
                 if cancel.is_cancelled() || !passes_filters(ix, q, i) {
                     return None;
                 }
@@ -117,7 +135,7 @@ pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchR
                 let score = pattern.score(Utf32Str::new(hay, buf), matcher)?;
                 // Only names that match are worth opening to look inside.
                 if let Some(n) = &needle
-                    && !passes_content(ix, q, i, n)
+                    && !passes_content(ix, i, n, scratch, cancel)
                 {
                     return None;
                 }
@@ -129,13 +147,17 @@ pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchR
 
     let matched = hits.len();
     // Highest score first; ties go to the shorter (more specific) name.
-    hits.par_sort_unstable_by(|a, b| {
+    let cmp = |a: &Hit, b: &Hit| {
         b.score
             .cmp(&a.score)
             .then_with(|| ix.names[a.index as usize].len().cmp(&ix.names[b.index as usize].len()))
             .then_with(|| a.index.cmp(&b.index))
-    });
-    hits.truncate(limit);
+    };
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit, cmp);
+        hits.truncate(limit);
+    }
+    hits.par_sort_unstable_by(cmp);
     SearchResult { hits, matched }
 }
 

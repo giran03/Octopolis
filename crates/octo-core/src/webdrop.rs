@@ -162,20 +162,65 @@ pub fn http_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// Whether an IP address belongs to this machine, a private network, CGNAT, or another reserved range.
+pub fn ip_is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+            let is_bench = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || o[0] == 0
+                || is_cgnat
+                || is_bench
+                || is_doc
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0;
+            let nat64_v4 = if is_nat64 {
+                Some(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8))
+            } else {
+                None
+            };
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| ip_is_blocked(IpAddr::V4(v4)))
+                || nat64_v4.is_some_and(|v4| ip_is_blocked(IpAddr::V4(v4)))
+        }
+    }
+}
+
 /// Whether a link points at this PC or a private network, which a dragged web link has no reason to reach.
 pub fn host_is_blocked(host: &str) -> bool {
     let h = host.trim_end_matches('.');
     if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") {
         return true;
     }
-    match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.octets()[0] == 0,
-        Ok(IpAddr::V6(ip)) => {
-            let seg = ip.segments();
-            ip.is_loopback() || ip.is_unspecified() || (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 || ip.to_ipv4_mapped().is_some_and(|v4| host_is_blocked(&v4.to_string()))
-        }
-        Err(_) => false,
+    h.parse::<IpAddr>().is_ok_and(ip_is_blocked)
+}
+
+/// Marks a downloaded file with Mark-of-the-Web (`ZoneId=3`) on NTFS so SmartScreen/Protected View apply.
+pub fn write_motw(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut ads = path.as_os_str().to_os_string();
+        ads.push(":Zone.Identifier");
+        let _ = std::fs::write(ads, b"[ZoneTransfer]\r\nZoneId=3\r\n");
     }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// The name to save a download under: the header's name, else the link's, else "download"; given the extension of

@@ -28,6 +28,9 @@ describe("expandCommand", () => {
     expect(placeholderNeeds("a {prompt:One} {prompt:One} {prompt:Two} {pickfolder} {list}")).toEqual({ prompts: ["One", "Two"], pickFolder: true, list: true });
     expect(placeholderNeeds("plain")).toEqual({ prompts: [], pickFolder: false, list: false });
   });
+  it("escapes % and strips control characters in cmd expansions", () => {
+    expect(expandCommand("echo {path} {name}", ["C:\\d\r\n\0\\%COMSPEC%.txt"], "C:\\d")).toBe('echo "C:\\d\\%%COMSPEC%%.txt" %%COMSPEC%%.txt');
+  });
 });
 
 describe("actionApplies", () => {

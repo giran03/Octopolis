@@ -129,13 +129,34 @@ export const workspace = createRoot(() => {
     if (closedPaths.length > MAX_CLOSED) closedPaths.shift();
     const rest = p.tabs.filter((t) => t.id !== tabId);
     const nextActive = p.activeTabId === tabId ? rest[Math.min(at, rest.length - 1)].id : p.activeTabId;
-    updatePane(paneId, () => ({ tabs: rest, activeTabId: nextActive }));
+    batch(() => {
+      updatePane(paneId, () => ({ tabs: rest, activeTabId: nextActive }));
+      setTabMeta((m) => {
+        if (!m.has(tabId)) return m;
+        const copy = new Map(m);
+        copy.delete(tabId);
+        return copy;
+      });
+    });
     tab?.close();
   }
 
   function selectTab(paneId: string, tabId: string) {
     updatePane(paneId, (p) => ({ ...p, activeTabId: tabId }));
     setActivePaneId(paneId);
+  }
+
+  /** Opens a folder in a new tab, unless a tab (in any pane) already shows it: then that tab is focused instead
+   *  (a background open leaves focus alone). Returns the tab already showing it, if any. */
+  function openFolder(paneId = activePaneId(), path: string, background = false) {
+    for (const [id, p] of panes()) {
+      const existing = p.tabs.find((t) => samePath(t.path(), path));
+      if (!existing) continue;
+      if (!background) selectTab(id, existing.id);
+      return existing;
+    }
+    newTab(paneId, path, background);
+    return undefined;
   }
 
   function cycleTab(step: 1 | -1) {
@@ -219,6 +240,13 @@ export const workspace = createRoot(() => {
         copy.delete(paneId);
         return copy;
       });
+      if (p) {
+        setTabMeta((m) => {
+          const copy = new Map(m);
+          for (const t of p.tabs) copy.delete(t.id);
+          return copy;
+        });
+      }
       if (activePaneId() === paneId) setActivePaneId(leaves(next)[0]);
     });
     p?.tabs.forEach((t) => t.close());
@@ -357,6 +385,11 @@ export const workspace = createRoot(() => {
     batch(() => {
       setPanes(fresh);
       setLayout(next);
+      setTabMeta((m) => {
+        const copy = new Map(m);
+        for (const t of old) copy.delete(t.id);
+        return copy;
+      });
       setActivePaneId(leaves(next)[0]);
     });
     old.forEach((t) => t.close());
@@ -379,6 +412,7 @@ export const workspace = createRoot(() => {
     paneIds: () => leaves(layout()),
     init,
     newTab,
+  openFolder,
     closeTab,
     reopenTab,
     moveTab,

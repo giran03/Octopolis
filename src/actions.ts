@@ -82,7 +82,7 @@ export function openEntry(tab: TabModel, entry: number) {
 
 /** Opens a folder (or archive) in a new tab of the active pane; files open normally. */
 export function openInNewTab(path: string, background = true) {
-  workspace.newTab(workspace.activePaneId(), path, background);
+  workspace.openFolder(workspace.activePaneId(), path, background);
 }
 
 /** Middle-click or Ctrl+double-click on a list entry. */

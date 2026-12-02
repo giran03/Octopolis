@@ -64,14 +64,61 @@ impl SizeIndex {
         if cancel.is_cancelled() {
             return FolderSize::default();
         }
+        fn collect_local(dir: &Path, cancel: &CancelToken, out: &mut Vec<(String, DirRecord)>) -> FolderSize {
+            if cancel.is_cancelled() {
+                return FolderSize::default();
+            }
+            let rec = read_dir_record(dir).unwrap_or_default();
+            let own = rec.own;
+            let subdirs = rec.subdirs.clone();
+            out.push((key_of(dir), rec));
+            let mut total = own;
+            for name in &subdirs {
+                let sub = collect_local(&dir.join(name), cancel, out);
+                total.bytes += sub.bytes;
+                total.files += sub.files;
+            }
+            total
+        }
         let rec = read_dir_record(dir).unwrap_or_default();
         let own = rec.own;
         let subdirs = rec.subdirs.clone();
-        self.lock().insert(key_of(dir), rec);
-        let below = subdirs
+        let (below, batches): (FolderSize, Vec<Vec<(String, DirRecord)>>) = subdirs
             .par_iter()
-            .map(|name| self.scan(&dir.join(name), cancel))
-            .reduce(FolderSize::default, |a, b| FolderSize { bytes: a.bytes + b.bytes, files: a.files + b.files });
+            .map(|name| {
+                let mut local = Vec::new();
+                let size = collect_local(&dir.join(name), cancel, &mut local);
+                (size, local)
+            })
+            .fold(
+                || (FolderSize::default(), Vec::new()),
+                |(mut acc_size, mut acc_batches), (size, local)| {
+                    acc_size.bytes += size.bytes;
+                    acc_size.files += size.files;
+                    if !local.is_empty() {
+                        acc_batches.push(local);
+                    }
+                    (acc_size, acc_batches)
+                },
+            )
+            .reduce(
+                || (FolderSize::default(), Vec::new()),
+                |(mut a, mut ab), (b, bb)| {
+                    a.bytes += b.bytes;
+                    a.files += b.files;
+                    ab.extend(bb);
+                    (a, ab)
+                },
+            );
+        {
+            let mut map = self.lock();
+            map.insert(key_of(dir), rec);
+            for batch in batches {
+                for (k, v) in batch {
+                    map.insert(k, v);
+                }
+            }
+        }
         FolderSize { bytes: own.bytes + below.bytes, files: own.files + below.files }
     }
 
@@ -228,15 +275,20 @@ fn total_memo(map: &HashMap<String, DirRecord>, key: &str, memo: &mut HashMap<St
     res
 }
 
-fn total_in(map: &HashMap<String, DirRecord>, dir: &Path) -> Option<FolderSize> {
-    let rec = map.get(&key_of(dir))?;
+fn total_in_key(map: &HashMap<String, DirRecord>, key: &str) -> Option<FolderSize> {
+    let rec = map.get(key)?;
     let mut total = rec.own;
     for name in &rec.subdirs {
-        let below = total_in(map, &dir.join(name))?;
+        let child_key = format!("{key}\\{}", name.to_lowercase());
+        let below = total_in_key(map, &child_key)?;
         total.bytes += below.bytes;
         total.files += below.files;
     }
     Some(total)
+}
+
+fn total_in(map: &HashMap<String, DirRecord>, dir: &Path) -> Option<FolderSize> {
+    total_in_key(map, &key_of(dir))
 }
 
 fn forget_in(map: &mut HashMap<String, DirRecord>, dir: &Path) {

@@ -3,6 +3,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use regex::Regex;
 
@@ -23,6 +24,18 @@ pub fn document_label(ext: &str) -> Option<&'static str> {
 
 const MAX_ENTRY_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_SHEET_ROWS: usize = 300;
+const MAX_SLIDES: usize = 200;
+const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
+fn re_tags() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"<[^>]*>").expect("valid regex"))
+}
+
+fn re_blank() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\n{3,}").expect("valid regex"))
+}
 
 fn read_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<String> {
     let entry = zip.by_name(name).ok()?;
@@ -39,8 +52,7 @@ fn decode_entities(s: &str) -> String {
 }
 
 fn strip_tags(xml: &str) -> String {
-    let tags = Regex::new(r"<[^>]*>").expect("valid regex");
-    decode_entities(&tags.replace_all(xml, ""))
+    decode_entities(&re_tags().replace_all(xml, ""))
 }
 
 /// Paragraph, line and tab markers become whitespace before the tags are removed.
@@ -54,8 +66,7 @@ fn flatten(xml: &str, breaks: &[&str], tabs: &[&str]) -> String {
     }
     let text = strip_tags(&s);
     // Collapse the runs of blank lines this leaves behind.
-    let blank = Regex::new(r"\n{3,}").expect("valid regex");
-    blank.replace_all(text.trim(), "\n\n").into_owned()
+    re_blank().replace_all(text.trim(), "\n\n").into_owned()
 }
 
 fn docx(zip: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
@@ -71,7 +82,10 @@ fn pptx(zip: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
     let mut slides: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|s| s.into_owned())).filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).collect();
     slides.sort_by_key(|n| slide_number(n));
     let mut out = String::new();
-    for name in slides {
+    for name in slides.into_iter().take(MAX_SLIDES) {
+        if out.len() >= MAX_TOTAL_BYTES {
+            break;
+        }
         let xml = read_entry(zip, &name)?;
         out.push_str(&format!("— Slide {} —\n{}\n\n", slide_number(&name), flatten(&xml, &["</a:p>"], &[])));
     }
@@ -79,14 +93,19 @@ fn pptx(zip: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
 }
 
 fn xlsx(zip: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
+    static RE_ITEM: OnceLock<Regex> = OnceLock::new();
+    static RE_ROW: OnceLock<Regex> = OnceLock::new();
+    static RE_CELL: OnceLock<Regex> = OnceLock::new();
+    static RE_VAL: OnceLock<Regex> = OnceLock::new();
+    static RE_INLINE: OnceLock<Regex> = OnceLock::new();
     let shared = read_entry(zip, "xl/sharedStrings.xml").unwrap_or_default();
-    let item = Regex::new(r"(?s)<si>(.*?)</si>").expect("valid regex");
+    let item = RE_ITEM.get_or_init(|| Regex::new(r"(?s)<si>(.*?)</si>").expect("valid regex"));
     let strings: Vec<String> = item.captures_iter(&shared).map(|c| strip_tags(&c[1])).collect();
     let sheet = read_entry(zip, "xl/worksheets/sheet1.xml")?;
-    let row = Regex::new(r"(?s)<row[^>]*>(.*?)</row>").expect("valid regex");
-    let cell = Regex::new(r#"(?s)<c\b([^>]*?)(?:/>|>(.*?)</c>)"#).expect("valid regex");
-    let value = Regex::new(r"(?s)<v>(.*?)</v>").expect("valid regex");
-    let inline = Regex::new(r"(?s)<is>(.*?)</is>").expect("valid regex");
+    let row = RE_ROW.get_or_init(|| Regex::new(r"(?s)<row[^>]*>(.*?)</row>").expect("valid regex"));
+    let cell = RE_CELL.get_or_init(|| Regex::new(r#"(?s)<c\b([^>]*?)(?:/>|>(.*?)</c>)"#).expect("valid regex"));
+    let value = RE_VAL.get_or_init(|| Regex::new(r"(?s)<v>(.*?)</v>").expect("valid regex"));
+    let inline = RE_INLINE.get_or_init(|| Regex::new(r"(?s)<is>(.*?)</is>").expect("valid regex"));
     let mut lines = Vec::new();
     for r in row.captures_iter(&sheet).take(MAX_SHEET_ROWS) {
         let cells: Vec<String> = cell

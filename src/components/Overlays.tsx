@@ -10,10 +10,10 @@ import { ConflictDialog } from "./ConflictDialog";
 import { TaggedList, TagsDialog } from "./Tags";
 import { PromptDialog } from "./Extras";
 import { IconClose, IconStarFill } from "./Icons";
-import { Palette } from "./Palette";
 
 // Dialogs opened now and then load on first use, keeping them out of startup parsing and memory.
-// The conflict prompt and palette stay eager: they must appear the instant they are needed.
+// The conflict prompt stays eager so it can appear the instant it is needed.
+const Palette = lazy(() => import("./Palette").then((m) => ({ default: m.Palette })));
 const DiskSpaceModal = lazy(() => import("./DiskSpaceModal").then((m) => ({ default: m.DiskSpaceModal })));
 const PropertiesDialog = lazy(() => import("./PropertiesDialog").then((m) => ({ default: m.PropertiesDialog })));
 const RecycleBin = lazy(() => import("./RecycleBin").then((m) => ({ default: m.RecycleBin })));

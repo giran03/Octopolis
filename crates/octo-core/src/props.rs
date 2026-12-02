@@ -265,11 +265,19 @@ mod imp {
     }
 
     fn streams(w: &[u16]) -> Vec<Stream> {
+        struct FindGuard(windows::Win32::Foundation::HANDLE);
+        impl Drop for FindGuard {
+            fn drop(&mut self) {
+                // SAFETY: handle was returned by FindFirstStreamW.
+                let _ = unsafe { FindClose(self.0) };
+            }
+        }
         let mut out = Vec::new();
         let mut data = WIN32_FIND_STREAM_DATA::default();
-        // SAFETY: `w` is NUL-terminated; `data` is filled by the API; the find handle is closed.
+        // SAFETY: `w` is NUL-terminated; `data` is filled by the API; the find handle is closed on drop.
         unsafe {
             let Ok(h) = FindFirstStreamW(PCWSTR(w.as_ptr()), FindStreamInfoStandard, &mut data as *mut _ as *mut _, None) else { return out };
+            let _guard = FindGuard(h);
             loop {
                 let len = data.cStreamName.iter().position(|&c| c == 0).unwrap_or(data.cStreamName.len());
                 let name = String::from_utf16_lossy(&data.cStreamName[..len]);
@@ -282,7 +290,6 @@ mod imp {
                     break;
                 }
             }
-            let _ = FindClose(h);
         }
         out
     }

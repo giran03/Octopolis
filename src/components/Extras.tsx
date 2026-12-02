@@ -41,6 +41,7 @@ export function PromptDialog(props: { title: string; label: string; initial?: st
 }
 
 const MAX_THUMBS = 1500;
+const MAX_THUMB_BYTES = 48 * 1024 * 1024;
 /** Icons and thumbnails asked of Windows at once: a picker full of them must not flood the shell. */
 const MAX_AT_ONCE = 8;
 let running = 0;
@@ -58,14 +59,16 @@ const turn = async <T,>(job: () => Promise<T>): Promise<T> => {
 /** Thumbnail URLs, oldest first. Visible cells stay recent, so they are never evicted. */
 const thumbs = new Map<string, string>();
 const thumbBytes = new Map<string, number>();
+let totalThumbBytes = 0;
 const pendingThumbs = new Map<string, Promise<string | null>>();
 
 export const gridThumbCount = () => thumbs.size;
-export const gridThumbBytes = () => [...thumbBytes.values()].reduce((a, b) => a + b, 0);
+export const gridThumbBytes = () => totalThumbBytes;
 export function clearGridThumbs() {
   for (const url of thumbs.values()) URL.revokeObjectURL(url);
   thumbs.clear();
   thumbBytes.clear();
+  totalThumbBytes = 0;
   pendingThumbs.clear();
 }
 
@@ -85,15 +88,17 @@ export function loadThumb(key: string, path: string, px: number, iconOnly = fals
     pending = turn(() => thumbnail(path, px, iconOnly))
       .then(
         (b) => {
-          if (thumbs.size >= MAX_THUMBS) {
+          while (thumbs.size >= MAX_THUMBS || (thumbs.size > 0 && totalThumbBytes + b.byteLength > MAX_THUMB_BYTES)) {
             const oldest = thumbs.keys().next().value as string;
             URL.revokeObjectURL(thumbs.get(oldest)!);
             thumbs.delete(oldest);
+            totalThumbBytes -= thumbBytes.get(oldest) ?? 0;
             thumbBytes.delete(oldest);
           }
           const u = URL.createObjectURL(new Blob([b], { type: "image/png" }));
           thumbs.set(key, u);
           thumbBytes.set(key, b.byteLength);
+          totalThumbBytes += b.byteLength;
           return u;
         },
         () => null,

@@ -70,7 +70,12 @@ pub fn parse_css(css: &str) -> Vec<Face> {
 
 /// A file name for a face on disk, unique per weight, style and subset.
 pub fn face_file_name(face: &Face) -> String {
-    format!("{}_{}_{}.woff2", face.weight.replace(' ', "-"), face.style, face.subset)
+    let clean = |s: &str| -> String {
+        let out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+        if out.is_empty() { "normal".into() } else { out }
+    };
+    let name = format!("{}_{}_{}.woff2", clean(&face.weight), clean(&face.style), clean(&face.subset));
+    if crate::names::validate_name(&name).is_ok() { name } else { "font.woff2".into() }
 }
 
 #[cfg(test)]

@@ -39,16 +39,19 @@ impl DupeGroup {
     }
 }
 
-fn hash(path: &Path, limit: Option<usize>, cancel: &CancelToken, read: &AtomicU64) -> Option<String> {
+fn hash_with(path: &Path, limit: Option<usize>, cancel: &CancelToken, read: &AtomicU64, buf: &mut Vec<u8>) -> Option<blake3::Hash> {
     let mut file = File::open(path).ok()?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 1 << 20];
+    let cap = limit.unwrap_or(1 << 20).min(1 << 20);
+    if buf.len() < cap {
+        buf.resize(cap, 0);
+    }
     let mut left = limit.unwrap_or(usize::MAX);
     while left > 0 {
         if cancel.is_cancelled() {
             return None;
         }
-        let want = buf.len().min(left);
+        let want = cap.min(left);
         let n = file.read(&mut buf[..want]).ok()?;
         if n == 0 {
             break;
@@ -57,20 +60,24 @@ fn hash(path: &Path, limit: Option<usize>, cancel: &CancelToken, read: &AtomicU6
         read.fetch_add(n as u64, Ordering::Relaxed);
         left -= n;
     }
-    Some(hasher.finalize().to_hex().to_string())
+    Some(hasher.finalize())
 }
 
 /// Keeps only groups of two or more, splitting each group further by `key`.
-fn refine<K: std::hash::Hash + Eq + Send>(groups: Vec<Vec<usize>>, key: impl Fn(usize) -> Option<K> + Sync) -> Vec<Vec<usize>> {
+fn refine<K: std::hash::Hash + Eq + Send>(
+    groups: Vec<Vec<usize>>,
+    key: impl Fn(usize, &mut Vec<u8>) -> Option<K> + Sync,
+) -> Vec<Vec<usize>> {
     groups
         .into_par_iter()
-        .flat_map(|g| {
+        .map_init(Vec::<u8>::new, |buf, g| {
             let mut by: HashMap<K, Vec<usize>> = HashMap::new();
-            for (i, k) in g.into_iter().filter_map(|i| key(i).map(|k| (i, k))) {
+            for (i, k) in g.into_iter().filter_map(|i| key(i, buf).map(|k| (i, k))) {
                 by.entry(k).or_default().push(i);
             }
             by.into_values().filter(|v| v.len() > 1).collect::<Vec<_>>()
         })
+        .flatten()
         .collect()
 }
 
@@ -93,17 +100,20 @@ pub fn find(root: &Path, min_size: u64, cancel: &CancelToken, on_progress: &(dyn
     let report = || on_progress(read.load(Ordering::Relaxed), total);
     let path = |i: usize| ix.full_path(i as u32);
 
-    let heads = refine(candidates, |i| {
-        let h = hash(&path(i), Some(HEAD_BYTES), cancel, &read);
+    let heads = refine(candidates, |i, buf| {
+        let h = hash_with(&path(i), Some(HEAD_BYTES), cancel, &read, buf);
         report();
         h
     });
-    let full = refine(heads, |i| {
-        // Small files were already read completely by the first pass.
-        let h = if ix.sizes[i] as usize <= HEAD_BYTES { hash(&path(i), Some(HEAD_BYTES), cancel, &AtomicU64::new(0)) } else { hash(&path(i), None, cancel, &read) };
+    // Small files (<= HEAD_BYTES) were already hashed in full during the first pass.
+    let (mut full, large): (Vec<Vec<usize>>, Vec<Vec<usize>>) =
+        heads.into_iter().partition(|g| ix.sizes[g[0]] <= HEAD_BYTES as u64);
+    let large_dupes = refine(large, |i, buf| {
+        let h = hash_with(&path(i), None, cancel, &read, buf);
         report();
         h
     });
+    full.extend(large_dupes);
     if cancel.is_cancelled() {
         return Ok(Vec::new());
     }

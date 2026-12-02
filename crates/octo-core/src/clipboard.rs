@@ -74,9 +74,10 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         return None; // refuse absurd sizes instead of allocating gigabytes
     }
     // Bit-field masks follow a plain 40-byte header; larger headers carry them inside.
-    let pixels_at = header + if compression == BI_BITFIELDS && header == 40 { 12 } else { 0 };
-    let stride = (w * bits as usize).div_ceil(32) * 4;
-    let data = dib.get(pixels_at..pixels_at + stride * h)?;
+    let pixels_at = header.checked_add(if compression == BI_BITFIELDS && header == 40 { 12 } else { 0 })?;
+    let stride = w.checked_mul(bits as usize)?.div_ceil(32).checked_mul(4)?;
+    let end = stride.checked_mul(h).and_then(|b| pixels_at.checked_add(b))?;
+    let data = dib.get(pixels_at..end)?;
     let mut rgba = vec![0u8; w * h * 4];
     // A 32-bit image whose alpha is all zero means "no alpha": show it opaque.
     let alpha_used = bits == 32 && (0..h).any(|y| (0..w).any(|x| data[y * stride + x * 4 + 3] != 0));
@@ -180,8 +181,23 @@ mod imp {
         unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
     }
 
+    struct OwnedGlobal(Option<HGLOBAL>);
+    impl OwnedGlobal {
+        fn take(&mut self) -> Option<HGLOBAL> {
+            self.0.take()
+        }
+    }
+    impl Drop for OwnedGlobal {
+        fn drop(&mut self) {
+            if let Some(h) = self.0 {
+                // SAFETY: `h` was allocated by `GlobalAlloc` and never handed to the clipboard.
+                let _ = unsafe { GlobalFree(Some(h)) };
+            }
+        }
+    }
+
     /// Copies `bytes` into a movable global block for SetClipboardData.
-    fn global_from(bytes: &[u8]) -> Result<HGLOBAL> {
+    fn global_from(bytes: &[u8]) -> Result<OwnedGlobal> {
         // SAFETY: the block is allocated with the needed size and written while locked.
         unsafe {
             let block = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len()).map_err(|e| fail("out of memory", e))?;
@@ -192,15 +208,16 @@ mod imp {
             }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
             let _ = GlobalUnlock(block);
-            Ok(block)
+            Ok(OwnedGlobal(Some(block)))
         }
     }
 
-    fn set(format: u32, block: HGLOBAL) -> Result<()> {
+    fn set(format: u32, mut block: OwnedGlobal) -> Result<()> {
+        let Some(raw) = block.take() else { return Ok(()) };
         // SAFETY: on success the clipboard owns the block; on failure we free it.
         unsafe {
-            if let Err(e) = SetClipboardData(format, Some(HANDLE(block.0))) {
-                let _ = GlobalFree(Some(block));
+            if let Err(e) = SetClipboardData(format, Some(HANDLE(raw.0))) {
+                let _ = GlobalFree(Some(raw));
                 return Err(fail("the clipboard refused the data", e));
             }
         }
@@ -217,23 +234,8 @@ mod imp {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         let files = global_from(&bytes)?;
-        let effect_block = match global_from(&effect_code(effect).to_le_bytes()) {
-            Ok(b) => b,
-            Err(e) => {
-                // SAFETY: not yet handed to the clipboard.
-                let _ = unsafe { GlobalFree(Some(files)) };
-                return Err(e);
-            }
-        };
-        let guard = open(owner);
-        let Ok(_guard) = guard else {
-            // SAFETY: neither block was handed to the clipboard.
-            unsafe {
-                let _ = GlobalFree(Some(files));
-                let _ = GlobalFree(Some(effect_block));
-            }
-            return guard.map(|_| ());
-        };
+        let effect_block = global_from(&effect_code(effect).to_le_bytes())?;
+        let _guard = open(owner)?;
         // SAFETY: the clipboard is open.
         unsafe { EmptyClipboard() }.map_err(|e| fail("the clipboard could not be cleared", e))?;
         set(CF_HDROP.0 as u32, files)?;

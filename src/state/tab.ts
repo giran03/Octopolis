@@ -66,7 +66,8 @@ export function setNavigationListener(fn: ((tab: unknown, from: string, to: stri
   navigationListener = fn;
 }
 
-export function createTab(initialPath: string) {
+export function createTab(initialPath: string, options?: { ephemeral?: boolean }) {
+  const ephemeral = options?.ephemeral ?? false;
   return createRoot((dispose) => {
     const id = `tab-${nextTabId++}`;
     /** This tab's own model, for telling the navigation listener which tab moved. */
@@ -113,7 +114,7 @@ export function createTab(initialPath: string) {
     const [groupBy, setGroupByRaw] = createSignal<GroupKey>("none");
     /** Remembers this folder's view and sort, so it opens the same way next time. */
     const rememberFolderView = () => {
-      if (search() || archive()) return;
+      if (ephemeral || search() || archive()) return;
       folderViews = rememberView(folderViews, path(), { mode: viewMode(), size: iconSize(), ...(viewIsAuto() ? {} : { manual: true }), sort: sort(), ...(groupBy() !== "none" ? { group: groupBy() } : {}) });
       saveJson(FOLDER_VIEWS_KEY, folderViews);
     };
@@ -207,6 +208,10 @@ export function createTab(initialPath: string) {
       const gen = ++generation;
       const builder = createBuilder(dir);
       if (isDrivesPath(dir)) {
+        if (watchedPath !== null) {
+          watchedPath = null;
+          void unwatchDir(id).catch(() => undefined);
+        }
         batch(() => {
           setListing(emptyListing(dir));
           setSelection(new Set<number>());
@@ -254,10 +259,12 @@ export function createTab(initialPath: string) {
             folderSort = remembered.sort;
           }
         });
-        void folderSizes(id, "", () => undefined).catch(() => undefined);
-        // Show synced/cached folder sizes right away without waiting for listDir to finish.
-        void loadCachedSizes(dir, gen);
-        if (settings.autoFolderSizes()) computeSizes();
+        if (!ephemeral) {
+          void folderSizes(id, "", () => undefined).catch(() => undefined);
+          // Show synced/cached folder sizes right away without waiting for listDir to finish.
+          void loadCachedSizes(dir, gen);
+          if (settings.autoFolderSizes()) computeSizes();
+        }
       }
       try {
         let firstPaint = !sameDir;
@@ -304,12 +311,14 @@ export function createTab(initialPath: string) {
           if (explicit?.length) selectNames(explicit, listing());
           else restoreByName(names, focusName);
         });
-        visits.visit(dir);
-        loadGit(dir, gen);
-        if (!watchedPath || !samePath(watchedPath, dir)) {
-          watchedPath = dir;
-          // While search results are shown, the search index tracks changes instead.
-          watchDir(id, dir, () => void (search() ? undefined : refresh())).catch(() => (watchedPath = null));
+        if (!ephemeral) {
+          visits.visit(dir);
+          loadGit(dir, gen);
+          if (!watchedPath || !samePath(watchedPath, dir)) {
+            watchedPath = dir;
+            // While search results are shown, the search index tracks changes instead.
+            watchDir(id, dir, () => void (search() ? undefined : refresh())).catch(() => (watchedPath = null));
+          }
         }
       } catch (e) {
         if (gen !== generation) return;

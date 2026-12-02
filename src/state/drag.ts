@@ -125,6 +125,7 @@ export function trackDrags() {
   const stop = () => {
     // A native drag runs its own loop outside the page; only its end (endNativeDrag) clears the state.
     if (dragState.native) return;
+    if (!dragging() && !dragState.paths.length && !tabDrag.current && !springKey) return;
     stopWatching();
     endDrag();
   };

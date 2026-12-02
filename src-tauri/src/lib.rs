@@ -14,6 +14,7 @@ mod system;
 mod term_cmd;
 mod tools_cmd;
 mod size_cmd;
+mod startup;
 mod cache_cmd;
 mod catch_cmd;
 mod dragout_cmd;
@@ -94,10 +95,18 @@ pub fn run() {
         })
         .setup(|app| {
             diag::init(app.handle());
+            // Started at sign-in (--background): stay hidden until a hotkey, the tray or a second launch asks for the window.
+            // The window is created hidden in tauri.conf.json so nothing flashes; a normal start shows it right here.
+            if !startup::is_background_start() && let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+            }
             launch::init(app.handle());
             win_e_cmd::init(app.handle());
             icon_cmd::restore(app.handle());
             dormant::watch_failures(app.handle());
+            if startup::is_background_start() {
+                dormant::sync(app.handle());
+            }
             std::thread::spawn(system::repair_explorer_mode);
             size_cmd::warm_cache(app.handle());
             cache_cmd::startup_cleanup(app.handle());

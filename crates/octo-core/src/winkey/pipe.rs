@@ -146,7 +146,7 @@ pub mod sys {
     };
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
-        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
+        PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
@@ -286,7 +286,7 @@ pub mod sys {
         let flags = if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX };
         // SAFETY: a valid name and security attributes that outlive the call.
         let h = unsafe {
-            CreateNamedPipeW(name, flags, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 64, 64, 0, Some(&sa))
+            CreateNamedPipeW(name, flags, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 8, 64, 64, 0, Some(&sa))
         };
         (!h.is_invalid()).then_some(Owned(h))
     }
@@ -354,8 +354,10 @@ pub mod sys {
 
     /// Holds a named mutex for this process, or `None` when another process holds it.
     pub fn single_instance(name: &str) -> Option<Owned> {
+        let sd = user_only()?;
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
         // SAFETY: creates (or opens) a named mutex; the handle is owned.
-        let h = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }.ok()?;
+        let h = unsafe { CreateMutexW(Some(&sa), false, &HSTRING::from(name)) }.ok()?;
         // SAFETY: reads the error left by the call above.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             drop(Owned(h));
@@ -372,8 +374,10 @@ pub mod sys {
 
     /// An auto-reset named event this process waits on.
     pub fn event(name: &str) -> Option<Owned> {
+        let sd = user_only()?;
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
         // SAFETY: creates (or opens) a named event; the handle is owned.
-        unsafe { CreateEventW(None, false, false, &HSTRING::from(name)) }.ok().map(Owned)
+        unsafe { CreateEventW(Some(&sa), false, false, &HSTRING::from(name)) }.ok().map(Owned)
     }
 
     /// Sets a named event another process waits on. `false` when nobody created it.

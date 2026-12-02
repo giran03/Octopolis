@@ -102,8 +102,8 @@ pub async fn install_font(path: PathBuf) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn reveal_in_explorer(path: PathBuf) -> Result<(), String> {
-    shell::reveal_in_explorer(&path).map_err(|e| e.to_string())
+pub async fn reveal_in_explorer(path: PathBuf) -> Result<(), String> {
+    crate::off_main(move || shell::reveal_in_explorer(&path).map_err(|e| e.to_string())).await
 }
 
 /// Windows' "Open with" dialog. It is modal, so it runs on the UI thread.
@@ -555,6 +555,24 @@ pub fn apply_win_e() {
         // Not the target: the target copy's helper is left alone.
         crate::win_e_cmd::stop_serving();
     }
+    sync_sign_in_start(&s);
+}
+
+/// While Octopolis stands in for File Explorer, it starts hidden at sign-in (as the copy the entries name),
+/// so the first hotkey after boot finds it running. Turning the mode off removes that start.
+fn sync_sign_in_start(s: &octo_core::explorer_mode::Status) {
+    use octo_core::explorer_mode::Target;
+    let result = if s.is_on() && s.target == Some(Target::ThisCopy) {
+        crate::startup::set(true)
+    } else if !s.is_on() {
+        crate::startup::set(false)
+    } else {
+        // Another copy is the target: its sign-in start is left alone.
+        Ok(())
+    };
+    if let Err(e) = result {
+        crate::diag::write("warn", &format!("start at sign-in: {e}"));
+    }
 }
 
 /// Repair: a fresh hook (new before old) and its self-test, in the helper or here.
@@ -592,15 +610,18 @@ pub fn repair_explorer_mode() {
 /// Opens a Windows shell location Octopolis can't show itself (Control Panel,
 /// Network, `shell:` names) in File Explorer.
 #[tauri::command]
-pub fn open_in_explorer(target: String) -> Result<(), String> {
-    let t = target.trim();
+pub async fn open_in_explorer(target: String) -> Result<(), String> {
+    let t = target.trim().to_string();
     let lower = t.to_ascii_lowercase();
     if !(lower.starts_with("shell:") || lower.starts_with("::{")) || t.contains(['"', '&', '|', '<', '>']) {
         return Err("only Windows shell locations are opened this way".into());
     }
-    // This File Explorer window is wanted: the optional catcher must not hand it back to Octopolis.
-    octo_core::explorer_catch::pause(std::time::Duration::from_secs(10));
-    std::process::Command::new(octo_core::shell::explorer_exe()).arg(t).spawn().map(|_| ()).map_err(|e| e.to_string())
+    crate::off_main(move || {
+        // This File Explorer window is wanted: the optional catcher must not hand it back to Octopolis.
+        octo_core::explorer_catch::pause(std::time::Duration::from_secs(10));
+        std::process::Command::new(octo_core::shell::explorer_exe()).arg(t).spawn().map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -881,16 +902,21 @@ fn launch_action(command: &str, cwd: &std::path::Path, console: bool, powershell
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let exe = if powershell { "powershell.exe" } else { "cmd.exe" };
+    let exe_path = if powershell {
+        octo_core::shell::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe")
+    } else {
+        octo_core::shell::system32_exe("cmd.exe")
+    };
+    let exe_str = exe_path.to_string_lossy();
     let args = shell_args(command, powershell, console);
     let mut cmd;
     if elevate {
-        let script = elevated_script(exe, &args, &cwd.to_string_lossy(), console);
-        cmd = std::process::Command::new("powershell.exe");
+        let script = elevated_script(&exe_str, &args, &cwd.to_string_lossy(), console);
+        cmd = std::process::Command::new(octo_core::shell::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"));
         cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &ps_encode(&script)]);
         cmd.creation_flags(CREATE_NO_WINDOW);
     } else {
-        cmd = std::process::Command::new(exe);
+        cmd = std::process::Command::new(&exe_path);
         cmd.current_dir(cwd);
         // The line goes to the shell exactly as written, so its own quoting is kept.
         cmd.raw_arg(&args);
@@ -931,15 +957,25 @@ pub async fn write_temp_list(paths: Vec<String>) -> Result<String, String> {
         // Old lists are not needed any more.
         if let Ok(read) = std::fs::read_dir(&dir) {
             for f in read.flatten() {
-                let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600);
+                let path = f.path();
+                let old = std::fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|m| !m.file_type().is_symlink() && m.is_file())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() > 24 * 3600);
                 if old {
-                    let _ = std::fs::remove_file(f.path());
+                    let _ = std::fs::remove_file(path);
                 }
             }
         }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let file = dir.join(format!("list-{stamp}.txt"));
-        std::fs::write(&file, paths.join("\r\n")).map_err(|e| e.to_string())?;
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = dir.join(format!("list-{stamp}-{seq}.txt"));
+        use std::io::Write;
+        let mut handle = std::fs::OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| e.to_string())?;
+        handle.write_all(paths.join("\r\n").as_bytes()).map_err(|e| e.to_string())?;
         Ok(file.to_string_lossy().into_owned())
     })
     .await

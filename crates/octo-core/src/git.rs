@@ -58,19 +58,30 @@ pub struct LastCommit {
 
 /// `dir` relative to the work tree, with `/` separators ("" for the root).
 fn prefix_of(repo: &gix::Repository, dir: &Path) -> Option<String> {
-    let root = dunce_like(repo.workdir()?);
-    let dir = dunce_like(dir);
-    let rel = lower(&dir).strip_prefix(&lower(&root))?.trim_start_matches('\\').len();
-    let start = dir.len() - rel;
-    Some(dir[start..].replace('\\', "/"))
+    let root_s = dunce_like(repo.workdir()?);
+    let dir_s = dunce_like(dir);
+    let mut root_parts = Path::new(&root_s).components();
+    let mut dir_parts = Path::new(&dir_s).components();
+    for rc in &mut root_parts {
+        let dc = dir_parts.next()?;
+        if !rc.as_os_str().to_string_lossy().eq_ignore_ascii_case(&dc.as_os_str().to_string_lossy()) {
+            // Fall back to Unicode lowercase comparison when ASCII differs.
+            if rc.as_os_str().to_string_lossy().to_lowercase() != dc.as_os_str().to_string_lossy().to_lowercase() {
+                return None;
+            }
+        }
+    }
+    let rel: Vec<String> = dir_parts
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    Some(rel.join("/"))
 }
 
 fn dunce_like(p: &Path) -> String {
     p.to_string_lossy().trim_start_matches(r"\\?\").replace('/', "\\").trim_end_matches('\\').to_string()
-}
-
-fn lower(s: &str) -> String {
-    s.to_lowercase()
 }
 
 /// Reduces a repository-relative path to the name of the direct child of the
@@ -152,18 +163,22 @@ fn branch_name(repo: &gix::Repository) -> Option<String> {
 
 type Entries = HashMap<String, gix::ObjectId>;
 
-fn subtree_entries(commit: &gix::Commit<'_>, prefix: &str) -> Option<Entries> {
+fn subtree_id_and_entries(commit: &gix::Commit<'_>, prefix: &str, known_id: Option<gix::ObjectId>) -> Option<(gix::ObjectId, Option<Entries>)> {
     let tree = commit.tree().ok()?;
     let tree = if prefix.is_empty() {
         tree
     } else {
         tree.lookup_entry_by_path(prefix).ok()??.object().ok()?.try_into_tree().ok()?
     };
+    let tid = tree.id;
+    if known_id == Some(tid) {
+        return Some((tid, None));
+    }
     let mut out = HashMap::new();
     for e in tree.iter().flatten() {
         out.insert(e.filename().to_str_lossy().to_lowercase(), e.object_id());
     }
-    Some(out)
+    Some((tid, Some(out)))
 }
 
 /// The most recent commit that changed each direct child of `dir`, following
@@ -172,26 +187,44 @@ pub fn last_commits(dir: &Path) -> Option<HashMap<String, LastCommit>> {
     let repo = gix::discover(dir).ok()?;
     let prefix = prefix_of(&repo, dir)?;
     let mut commit = repo.head_commit().ok()?;
-    let mut current = subtree_entries(&commit, &prefix).unwrap_or_default();
+    let (mut cur_tid, mut current) = match subtree_id_and_entries(&commit, &prefix, None) {
+        Some((tid, Some(entries))) => (Some(tid), entries),
+        _ => (None, HashMap::new()),
+    };
     let mut out: HashMap<String, LastCommit> = HashMap::new();
     let total = current.len();
     for _ in 0..COMMIT_LIMIT {
         let parent = commit.parent_ids().next().and_then(|id| id.object().ok()).and_then(|o| o.try_into_commit().ok());
-        let before = parent.as_ref().and_then(|p| subtree_entries(p, &prefix)).unwrap_or_default();
+        let (parent_tid, before_opt) = match parent.as_ref().and_then(|p| subtree_id_and_entries(p, &prefix, cur_tid)) {
+            Some((ptid, None)) => {
+                // Subtree ObjectId is identical to current: nothing in `dir` changed in this commit.
+                if let Some(p) = parent
+                    && out.len() < total
+                {
+                    commit = p;
+                    cur_tid = Some(ptid);
+                    continue;
+                }
+                break;
+            }
+            Some((ptid, Some(entries))) => (Some(ptid), entries),
+            None => (None, HashMap::new()),
+        };
         let info = || {
             let time_ms = commit.time().map_or(0, |t| t.seconds * 1000);
             let author = commit.author().map(|a| a.name.to_string()).unwrap_or_default();
             LastCommit { time_ms, author }
         };
         for (name, id) in &current {
-            if !out.contains_key(name) && before.get(name) != Some(id) {
+            if !out.contains_key(name) && before_opt.get(name) != Some(id) {
                 out.insert(name.clone(), info());
             }
         }
         match parent {
             Some(p) if out.len() < total => {
                 commit = p;
-                current = before;
+                cur_tid = parent_tid;
+                current = before_opt;
             }
             _ => break,
         }

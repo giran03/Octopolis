@@ -39,6 +39,39 @@ pub fn is_junction(path: &Path) -> bool {
     }
 }
 
+/// True for any symlink or NTFS directory junction.
+/// Checks `FILE_ATTRIBUTE_REPARSE_POINT` first so regular files/dirs never hit `is_junction`.
+pub fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && is_junction(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// True for a directory or directory junction (even when `Metadata::is_dir()` is false on Windows).
+pub fn is_dir_entry(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+        (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
 fn make(kind: LinkKind, target: &Path, link: &Path, target_is_dir: bool) -> Result<()> {
     match kind {
         LinkKind::Hard => std::fs::hard_link(target, link).map_err(|e| explain(link, e)),

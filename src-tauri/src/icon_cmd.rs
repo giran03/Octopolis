@@ -48,7 +48,7 @@ pub fn restore(app: &AppHandle) {
 
 /// Receives the themed icon: raw RGBA bytes as the body, `width` and `height` as headers.
 #[tauri::command]
-pub fn set_app_icon(app: AppHandle, request: Request<'_>) -> Result<(), String> {
+pub async fn set_app_icon(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("Expected raw RGBA bytes".into());
     };
@@ -59,17 +59,22 @@ pub fn set_app_icon(app: AppHandle, request: Request<'_>) -> Result<(), String> 
     if !valid(rgba, w, h) {
         return Err("The icon size does not match its pixels".into());
     }
-    if let Some(path) = save_path(&app) {
-        let mut out = Vec::with_capacity(8 + rgba.len());
-        out.extend_from_slice(&w.to_le_bytes());
-        out.extend_from_slice(&h.to_le_bytes());
-        out.extend_from_slice(rgba);
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let _ = fs::write(path, out);
-    }
+    let rgba = rgba.clone();
     apply(&app, Image::new_owned(rgba.clone(), w, h));
+    if let Some(path) = save_path(&app) {
+        let _ = crate::off_main(move || {
+            let mut out = Vec::with_capacity(8 + rgba.len());
+            out.extend_from_slice(&w.to_le_bytes());
+            out.extend_from_slice(&h.to_le_bytes());
+            out.extend_from_slice(&rgba);
+            if let Some(dir) = path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::write(path, out);
+            Ok(())
+        })
+        .await;
+    }
     Ok(())
 }
 

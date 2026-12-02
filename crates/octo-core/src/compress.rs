@@ -41,7 +41,7 @@ pub struct Item {
 pub fn collect(sources: &[PathBuf]) -> Result<Vec<Item>> {
     fn walk(path: &Path, name: String, out: &mut Vec<Item>) -> Result<()> {
         let meta = path.symlink_metadata().map_err(|e| Error::io(path, e))?;
-        if meta.file_type().is_symlink() {
+        if crate::ops::is_symlink_or_junction(path, &meta) {
             return Ok(());
         }
         if meta.is_dir() {

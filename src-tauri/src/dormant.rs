@@ -102,11 +102,104 @@ fn set_low_memory(_: &tauri::webview::PlatformWebview, _: bool, _: bool) {}
 /// instead of leaving a blank window until the app is restarted.
 pub fn watch_failures(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else { return };
-    let _ = w.with_webview(watch);
+    let app = app.clone();
+    let _ = w.with_webview(move |wv| watch(wv, app));
+}
+
+/// Formats the `cmd.exe /C` command line for [`relaunch`], keeping quotes intact for paths with spaces.
+#[cfg(any(windows, test))]
+fn relaunch_cmd_arg(exe: &std::path::Path, background: bool) -> String {
+    let extra = if background { " --background" } else { "" };
+    format!(r#"/C "ping -n 3 127.0.0.1 >NUL & start "" "{}"{extra}""#, exe.display())
+}
+
+/// WebView2 can't reload once its browser process is gone (the window stays blank), so start a fresh copy
+/// of the app and exit this one. The copy carries a marker so a crash loop can't relaunch forever.
+#[cfg(windows)]
+fn relaunch(app: &AppHandle) -> bool {
+    use std::os::windows::process::CommandExt;
+    const MARK: &str = "OCTOPOLIS_RELAUNCHED";
+    if std::env::var_os(MARK).is_some() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let background = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .is_some_and(|h| !window_visible(h.0 as isize));
+    // Waits a moment so this process has released the single-instance lock before the copy starts.
+    // `raw_arg` is required because Rust's `.args()` escapes `"` as `\"`, which breaks `cmd.exe /C` on paths with spaces.
+    let ok = std::process::Command::new("cmd.exe")
+        .raw_arg(relaunch_cmd_arg(&exe, background))
+        .env(MARK, "1")
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .is_ok();
+    if ok {
+        app.exit(0);
+    }
+    ok
+}
+
+/// Checks if a known conflicting global hook DLL is loaded in this process.
+#[cfg(windows)]
+fn detect_hook_cause() -> Option<&'static str> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lpModuleName: *const u16) -> isize;
+    }
+    const RTSS: &[u16] = &[
+        b'R' as u16, b'T' as u16, b'S' as u16, b'S' as u16,
+        b'H' as u16, b'o' as u16, b'o' as u16, b'k' as u16, b's' as u16,
+        b'6' as u16, b'4' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+    ];
+    // SAFETY: GetModuleHandleW only queries whether the DLL is already mapped into this process.
+    if unsafe { GetModuleHandleW(RTSS.as_ptr()) } != 0 {
+        return Some("RivaTuner Statistics Server (RTSSHooks64.dll)");
+    }
+    None
+}
+
+/// Logs an unrecoverable WebView2 failure, notifies the user if the window is visible, and exits
+/// instead of leaving the window stuck on a blank screen.
+#[cfg(windows)]
+fn show_crash_and_exit(app: &AppHandle, kind: i32) {
+    let hook = detect_hook_cause();
+    if let Some(name) = hook {
+        crate::diag::write("error", &format!("WebView2 process failed repeatedly (kind {kind}); {name} is hooked into the process"));
+    } else {
+        crate::diag::write("error", &format!("WebView2 process failed repeatedly (kind {kind}) and could not recover"));
+    }
+    let visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .is_some_and(|h| window_visible(h.0 as isize));
+    if visible {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+        }
+        let body = if let Some(name) = hook {
+            format!(
+                "Octopolis's WebView2 browser process crashed repeatedly and could not recover.\n\n                 {name} is hooked into Octopolis and is known to crash WebView2.\n                 Add octopolis.exe and msedgewebview2.exe to RTSS exclusions (or set Application detection level to None), then reopen Octopolis."
+            )
+        } else {
+            "Octopolis's WebView2 browser process crashed repeatedly and could not recover.\n\n             Check the diagnostics log in %LOCALAPPDATA%\\app.octopolis.explorer\\logs for details."
+                .to_string()
+        };
+        let mut text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+        let caption: Vec<u16> = "Octopolis".encode_utf16().chain(std::iter::once(0)).collect();
+        // MB_OK (0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+        // SAFETY: `text` and `caption` are null-terminated UTF-16 buffers valid for the duration of the call.
+        unsafe {
+            MessageBoxW(0, text.as_mut_ptr(), caption.as_ptr(), 0x0001_0010);
+        }
+    }
+    app.exit(1);
 }
 
 #[cfg(windows)]
-fn watch(wv: tauri::webview::PlatformWebview) {
+fn watch(wv: tauri::webview::PlatformWebview, app: AppHandle) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -135,7 +228,7 @@ fn watch(wv: tauri::webview::PlatformWebview) {
             let _ = settings.SetAreDefaultContextMenusEnabled(false);
             let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         }
-        let handler = ProcessFailedEventHandler::create(Box::new(|sender, args| {
+        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             if let Some(a) = args {
                 let _ = a.ProcessFailedKind(&mut kind);
@@ -146,6 +239,13 @@ fn watch(wv: tauri::webview::PlatformWebview) {
             if !recoverable {
                 return Ok(());
             }
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                crate::diag::write("warn", "WebView2 browser process exited; relaunching the app");
+                if !relaunch(&app) {
+                    show_crash_and_exit(&app, kind.0);
+                }
+                return Ok(());
+            }
             let mut recent = RELOADS.lock().unwrap_or_else(|e| e.into_inner());
             recent.retain(|t| t.elapsed() < Duration::from_secs(60));
             let reload = recent.len() < 3;
@@ -153,9 +253,13 @@ fn watch(wv: tauri::webview::PlatformWebview) {
                 recent.push(Instant::now());
             }
             drop(recent);
-            crate::diag::write("warn", &format!("WebView2 process failed (kind {}); {}", kind.0, if reload { "reloading the page" } else { "not reloading again" }));
-            if reload && let Some(core) = sender {
-                let _ = core.Reload();
+            crate::diag::write("warn", &format!("WebView2 process failed (kind {}); {}", kind.0, if reload { "reloading the page" } else { "relaunching the app" }));
+            if reload {
+                if let Some(core) = sender {
+                    let _ = core.Reload();
+                }
+            } else if !relaunch(&app) {
+                show_crash_and_exit(&app, kind.0);
             }
             Ok(())
         }));
@@ -165,7 +269,7 @@ fn watch(wv: tauri::webview::PlatformWebview) {
 }
 
 #[cfg(not(windows))]
-fn watch(_: tauri::webview::PlatformWebview) {}
+fn watch(_: tauri::webview::PlatformWebview, _: AppHandle) {}
 
 #[cfg(test)]
 mod tests {
@@ -177,5 +281,18 @@ mod tests {
         assert!(repaint_needed(false, false, true), "an explicit show repaints even if the bookkeeping missed the hide");
         assert!(!repaint_needed(false, false, false), "ordinary focus changes don't flicker the page");
         assert!(!repaint_needed(true, true, true), "nothing to draw while it can't be seen");
+    }
+
+    #[test]
+    fn relaunch_command_quotes_paths_with_spaces() {
+        let exe = std::path::Path::new(r"C:\Program Files\Octopolis\octopolis.exe");
+        assert_eq!(
+            super::relaunch_cmd_arg(exe, false),
+            r#"/C "ping -n 3 127.0.0.1 >NUL & start "" "C:\Program Files\Octopolis\octopolis.exe"""#
+        );
+        assert_eq!(
+            super::relaunch_cmd_arg(exe, true),
+            r#"/C "ping -n 3 127.0.0.1 >NUL & start "" "C:\Program Files\Octopolis\octopolis.exe" --background""#
+        );
     }
 }
