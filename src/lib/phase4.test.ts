@@ -67,7 +67,7 @@ describe("curated context menu", () => {
 });
 
 import { recentVisits, recordVisit } from "./frecency";
-import { clampSidebarWidth, isPinned, movePin, renamePin, sidebarWidthForRowPx, togglePin } from "./sidebar";
+import { clampSidebarWidth, hideSidebarDetails, isPinned, movePin, renamePin, resolveSidebarDrag, SIDEBAR_ICON_ONLY_WIDTH, sidebarIconOnly, sidebarWidthForRowPx, togglePin } from "./sidebar";
 
 describe("sidebar pins", () => {
   it("toggles a pin case-insensitively and labels it by folder name", () => {
@@ -102,6 +102,26 @@ describe("sidebar pins", () => {
     expect(sidebarWidthForRowPx(24)).toBe(195);
     expect(sidebarWidthForRowPx(26)).toBe(240);
     expect(sidebarWidthForRowPx(32)).toBe(280);
+  });
+
+  it("hides secondary sidebar details when compact, names-only, or too narrow", () => {
+    expect(hideSidebarDetails(26, false, 240)).toBe(false);
+    expect(hideSidebarDetails(26, false, 180)).toBe(false);
+    expect(hideSidebarDetails(26, false, 179)).toBe(true);
+    expect(hideSidebarDetails(22, false, 240)).toBe(true);
+    expect(hideSidebarDetails(26, true, 240)).toBe(true);
+  });
+
+  it("snaps drag-resizing to icon-only before collapsing", () => {
+    expect(resolveSidebarDrag(140)).toEqual({ kind: "free", width: 140 });
+    expect(resolveSidebarDrag(110)).toEqual({ kind: "free", width: 110 });
+    expect(resolveSidebarDrag(109)).toEqual({ kind: "icon-only", width: SIDEBAR_ICON_ONLY_WIDTH });
+    expect(resolveSidebarDrag(45)).toEqual({ kind: "icon-only", width: SIDEBAR_ICON_ONLY_WIDTH });
+    expect(resolveSidebarDrag(32)).toEqual({ kind: "collapsed" });
+    expect(resolveSidebarDrag(0)).toEqual({ kind: "collapsed" });
+    expect(sidebarIconOnly(true, SIDEBAR_ICON_ONLY_WIDTH)).toBe(true);
+    expect(sidebarIconOnly(true, 110)).toBe(false);
+    expect(sidebarIconOnly(false, SIDEBAR_ICON_ONLY_WIDTH)).toBe(false);
   });
 });
 

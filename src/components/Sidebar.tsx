@@ -1,10 +1,9 @@
 // Places: pinned folders, quick access, recent folders and drives, in collapsible sections.
-import { DENSITIES } from "../lib/themes";
 import { createEffect, createResource, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { formatSize } from "../lib/format";
 import { disconnectNetworkDrive, errorText, knownFolders, listDrives, mapNetworkDrive, wslDistros, type Drive } from "../lib/ipc";
 import { ALL_DRIVES_PATH, baseName, isDrivesPath, parentPath, samePath } from "../lib/paths";
-import { compactFooterTools, DEFAULT_SIDEBAR_WIDTH, isPinned, SIDEBAR_COLLAPSE_THRESHOLD, sidebarWidthForRowPx, type Pin } from "../lib/sidebar";
+import { compactFooterTools, DEFAULT_SIDEBAR_WIDTH, hideSidebarDetails, isPinned, resolveSidebarDrag, SIDEBAR_COLLAPSE_THRESHOLD, SIDEBAR_ICON_ONLY_THRESHOLD, SIDEBAR_ICON_ONLY_WIDTH, sidebarWidthForRowPx, type Pin } from "../lib/sidebar";
 import * as A from "../actions";
 import { carriesPaths, dragState, onDragReset, PIN_MIME } from "../state/drag";
 import { history } from "../state/history";
@@ -101,18 +100,23 @@ const pinDnd = {
       }
     },
     onDragLeave(e: DragEvent) {
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const inside = e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
-      if (!inside) setPinDrop(null);
+      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setPinDrop(null);
     },
     onDrop(e: DragEvent) {
-      const drop = pinDrop();
+      const types = e.dataTransfer?.types ?? [];
+      const section = e.currentTarget as HTMLElement;
+      const drop =
+        pinDrop() ??
+        (types.includes(PIN_MIME) || (carriesPaths(e.dataTransfer) && dragState.allDirs && dragState.paths.length > 0)
+          ? ({ kind: "at", index: pinIndexAt(section, e.clientY) } as const)
+          : null);
       setPinDrop(null);
       if (!drop) return;
       e.preventDefault();
+      e.stopPropagation();
       if (drop.kind === "into") A.dropPaths(dragState.paths, drop.path, e.ctrlKey, dragState.archive, false);
       else if (draggedPin) sidebar.reorderPin(draggedPin, drop.index);
-      else sidebar.insertPins(dragState.paths, drop.index);
+      else if (dragState.paths.length > 0) sidebar.insertPins(dragState.paths, drop.index);
       sidebar.expand("pinned");
     },
   } satisfies JSX.HTMLAttributes<HTMLElement>,
@@ -197,11 +201,9 @@ export function Sidebar() {
           </For>
         </Section>
 
-        <Show when={tags.all().length > 0}>
-          <Section id="tags" title="Tags" code="E8EC" count={tags.all().length}>
-            <TagItems />
-          </Section>
-        </Show>
+        <Section id="tags" title="Tags" code="E8EC" count={tags.all().length}>
+          <TagItems />
+        </Section>
         <Show when={savedSearches.list().length > 0}>
           <Section id="searches" title="Searches" code="E721" count={savedSearches.list().length}>
             <SearchItems />
@@ -280,7 +282,7 @@ function Section(props: { id: SectionId; title: string; code: string; count?: nu
           <span class="side-chevron">
             <IconChevron size={12} />
           </span>
-          <Glyph code={props.code} size={13} class="side-title-icon" />
+          <Glyph code={props.code} size={16} class="side-title-icon" />
           <span class="side-title">{props.title}</span>
           <Show when={props.count !== undefined && props.count > 0}>
             <span class="side-count">{props.count}</span>
@@ -376,7 +378,7 @@ function PinnedItem(props: { pin: Pin; current: string }) {
 }
 
 /** Whether the sidebar hides secondary details (parent path, usage bar, free space). */
-const sidebarDetailsHidden = () => settings.rowPx() <= DENSITIES.compact || settings.sidebarNamesOnly();
+const sidebarDetailsHidden = () => hideSidebarDetails(settings.rowPx(), settings.sidebarNamesOnly(), sidebar.width());
 
 function RecentSection(props: { current: string }) {
   const recent = () => sidebar.recent(8);
@@ -487,26 +489,37 @@ function Resizer() {
   const onDown = (e: PointerEvent) => {
     const el = e.currentTarget as HTMLElement;
     const startWidth = sidebar.width();
+    let lastSnap = resolveSidebarDrag(settings.sidebarOpen() ? startWidth : 0).kind;
     let snapTimer: ReturnType<typeof setTimeout> | undefined;
     el.setPointerCapture(e.pointerId);
-    el.classList.add("dragging", "resizing");
+    el.classList.add("dragging");
+    if (lastSnap === "free") el.classList.add("resizing");
     const move = (m: PointerEvent) => {
-      const next = m.clientX / scale();
-      if (next <= SIDEBAR_COLLAPSE_THRESHOLD) {
+      const snap = resolveSidebarDrag(m.clientX / scale());
+      if (snap.kind === "collapsed") {
         clearTimeout(snapTimer);
         snapTimer = undefined;
         el.classList.remove("resizing");
         if (settings.sidebarOpen()) settings.set({ sidebarOpen: false });
+        lastSnap = "collapsed";
         return;
       }
-      if (!settings.sidebarOpen()) {
-        settings.set({ sidebarOpen: true });
-        sidebar.setWidth(next);
+      if (snap.kind === "icon-only") {
+        clearTimeout(snapTimer);
+        snapTimer = undefined;
+        el.classList.remove("resizing");
+        if (!settings.sidebarOpen()) settings.set({ sidebarOpen: true });
+        sidebar.setWidth(snap.width);
+        lastSnap = "icon-only";
+        return;
+      }
+      if (!settings.sidebarOpen()) settings.set({ sidebarOpen: true });
+      sidebar.setWidth(snap.width);
+      if (lastSnap !== "free") {
         clearTimeout(snapTimer);
         snapTimer = setTimeout(() => el.classList.add("resizing"), 220);
-        return;
       }
-      sidebar.setWidth(next);
+      lastSnap = "free";
     };
     const up = () => {
       clearTimeout(snapTimer);
@@ -524,11 +537,15 @@ function Resizer() {
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft") {
-      const next = sidebar.width() - 12;
-      if (next <= SIDEBAR_COLLAPSE_THRESHOLD) collapse(sidebar.width());
+      const cur = sidebar.width();
+      const next = cur - 12;
+      if (cur >= SIDEBAR_ICON_ONLY_THRESHOLD && next < SIDEBAR_ICON_ONLY_THRESHOLD) sidebar.setWidth(SIDEBAR_ICON_ONLY_WIDTH);
+      else if (cur < SIDEBAR_ICON_ONLY_THRESHOLD) collapse(cur);
       else sidebar.setWidth(next);
-    } else if (e.key === "ArrowRight") sidebar.setWidth(sidebar.width() + 12);
-    else if (e.key === "Home") sidebar.setWidth(sidebarWidthForRowPx(settings.rowPx()));
+    } else if (e.key === "ArrowRight") {
+      const cur = sidebar.width();
+      sidebar.setWidth(cur < SIDEBAR_ICON_ONLY_THRESHOLD ? SIDEBAR_ICON_ONLY_THRESHOLD : cur + 12);
+    } else if (e.key === "Home") sidebar.setWidth(sidebarWidthForRowPx(settings.rowPx()));
     else return;
     e.preventDefault();
   };

@@ -160,6 +160,28 @@ fn detect_hook_cause() -> Option<&'static str> {
     None
 }
 
+#[cfg(not(windows))]
+fn detect_hook_cause() -> Option<&'static str> {
+    None
+}
+
+/// Returns the name of a known conflicting global hook DLL loaded in this process, if any.
+#[tauri::command]
+pub fn conflicting_hook() -> Option<String> {
+    detect_hook_cause().map(str::to_string)
+}
+
+/// Records an attempt in `history` if fewer than `max_in_window` attempts occurred within `window`.
+fn take_retry_slot(history: &std::sync::Mutex<Vec<std::time::Instant>>, max_in_window: usize, window: std::time::Duration) -> bool {
+    let mut recent = history.lock().unwrap_or_else(|e| e.into_inner());
+    recent.retain(|t| t.elapsed() < window);
+    if recent.len() >= max_in_window {
+        return false;
+    }
+    recent.push(std::time::Instant::now());
+    true
+}
+
 /// Logs an unrecoverable WebView2 failure, notifies the user if the window is visible, and exits
 /// instead of leaving the window stuck on a blank screen.
 #[cfg(windows)]
@@ -199,9 +221,35 @@ fn show_crash_and_exit(app: &AppHandle, kind: i32) {
 }
 
 #[cfg(windows)]
+fn recreate_main_window(app: &AppHandle, kind: i32) {
+    let was_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .is_some_and(|h| window_visible(h.0 as isize));
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+    match crate::create_main_window(app, was_visible) {
+        Ok(_) => {
+            LOW.store(false, Ordering::Release);
+            watch_failures(app);
+            if !was_visible {
+                sync(app);
+            }
+        }
+        Err(e) => {
+            crate::diag::write("error", &format!("failed to recreate main window after WebView2 failure (kind {kind}): {e}"));
+            if !relaunch(app) {
+                show_crash_and_exit(app, kind);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 fn watch(wv: tauri::webview::PlatformWebview, app: AppHandle) {
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -210,8 +258,9 @@ fn watch(wv: tauri::webview::PlatformWebview, app: AppHandle) {
     use webview2_com::ProcessFailedEventHandler;
     use windows_core::Interface;
 
-    // A page that keeps failing is left alone after a few tries, so this can't loop.
-    static RELOADS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    // A page or browser process that keeps failing is left alone after a few tries, so this can't loop.
+    static RELOADS: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+    static BROWSER_RECREATES: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
 
     // SAFETY: COM calls on the live controller, on the thread that owns it.
     unsafe {
@@ -240,19 +289,27 @@ fn watch(wv: tauri::webview::PlatformWebview, app: AppHandle) {
                 return Ok(());
             }
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-                crate::diag::write("warn", "WebView2 browser process exited; relaunching the app");
-                if !relaunch(&app) {
-                    show_crash_and_exit(&app, kind.0);
+                if take_retry_slot(&BROWSER_RECREATES, 2, Duration::from_secs(60)) {
+                    crate::diag::write("warn", "WebView2 browser process exited; recreating main window in-place");
+                    let app_handle = app.clone();
+                    if app
+                        .run_on_main_thread(move || {
+                            recreate_main_window(&app_handle, kind.0);
+                        })
+                        .is_err()
+                        && !relaunch(&app)
+                    {
+                        show_crash_and_exit(&app, kind.0);
+                    }
+                } else {
+                    crate::diag::write("warn", "WebView2 browser process exited repeatedly; relaunching the app");
+                    if !relaunch(&app) {
+                        show_crash_and_exit(&app, kind.0);
+                    }
                 }
                 return Ok(());
             }
-            let mut recent = RELOADS.lock().unwrap_or_else(|e| e.into_inner());
-            recent.retain(|t| t.elapsed() < Duration::from_secs(60));
-            let reload = recent.len() < 3;
-            if reload {
-                recent.push(Instant::now());
-            }
-            drop(recent);
+            let reload = take_retry_slot(&RELOADS, 3, Duration::from_secs(60));
             crate::diag::write("warn", &format!("WebView2 process failed (kind {}); {}", kind.0, if reload { "reloading the page" } else { "relaunching the app" }));
             if reload {
                 if let Some(core) = sender {
@@ -294,5 +351,14 @@ mod tests {
             super::relaunch_cmd_arg(exe, true),
             r#"/C "ping -n 3 127.0.0.1 >NUL & start "" "C:\Program Files\Octopolis\octopolis.exe" --background""#
         );
+    }
+
+    #[test]
+    fn retry_slot_enforces_budget_within_window() {
+        let history = std::sync::Mutex::new(Vec::new());
+        let window = std::time::Duration::from_secs(60);
+        assert!(super::take_retry_slot(&history, 2, window));
+        assert!(super::take_retry_slot(&history, 2, window));
+        assert!(!super::take_retry_slot(&history, 2, window));
     }
 }

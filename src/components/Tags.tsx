@@ -1,11 +1,13 @@
 // Tags and color labels: editing them, listing tagged items, and the sidebar's
 // Tags and Searches sections.
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { categoryOf } from "../lib/format";
 import { errorText, pathsAreDirs, runPath, tagsInDir, taggedPaths } from "../lib/ipc";
 import { baseName, parentPath } from "../lib/paths";
 import { TAB_COLORS } from "../lib/session";
 import { savedSearches } from "../state/savedSearches";
 import { tags } from "../state/tags";
+import { loadCachedThumb, peekThumb, thumbCacheKey } from "../state/thumbs";
 import { ui } from "../state/ui";
 import { workspace } from "../state/workspace";
 import { Checkbox } from "./Checkbox";
@@ -144,6 +146,49 @@ export function TagsDialog(props: { paths: readonly string[] }) {
         </div>
       </div>
     </div>
+  );
+}
+
+const TAGGED_THUMB_PX = 64;
+
+const hasThumb = (p: string, dir: boolean) => {
+  if (dir) return false;
+  const cat = categoryOf(baseName(p), false);
+  return cat === "image" || cat === "video";
+};
+
+function TaggedThumb(props: { path: string; isDir: boolean }) {
+  const [url, setUrl] = createSignal<string | null>(null);
+  createEffect(() => {
+    const p = props.path;
+    const dir = props.isDir;
+    if (!hasThumb(p, dir)) {
+      setUrl(null);
+      return;
+    }
+    const cached = peekThumb(thumbCacheKey(p, 0, TAGGED_THUMB_PX));
+    if (cached !== undefined) {
+      setUrl(cached);
+      return;
+    }
+    setUrl(null);
+    let alive = true;
+    void loadCachedThumb(p, 0, TAGGED_THUMB_PX).then((u) => {
+      if (alive) setUrl(u);
+    });
+    onCleanup(() => {
+      alive = false;
+    });
+  });
+  return (
+    <span class="tagged-thumb">
+      <Show
+        when={url()}
+        fallback={<TypeIcon path={props.path} name={baseName(props.path)} isDir={props.isDir} size={18} />}
+      >
+        {(src) => <img class="tagged-thumb-img" src={src()} alt="" decoding="async" />}
+      </Show>
+    </span>
   );
 }
 
@@ -335,7 +380,7 @@ export function TaggedList(props: { tag: string }) {
                   onDblClick={() => showInFolder(p)}
                   onContextMenu={(e) => rowMenu(e, p)}
                 >
-                  <TypeIcon path={p} name={baseName(p)} isDir={isDir(p)} size={18} />
+                  <TaggedThumb path={p} isDir={isDir(p)} />
                   <span class="bin-names">
                     <span class="bin-name">{baseName(p)}</span>
                     <span class="muted small bin-from">{parentPath(p)}</span>

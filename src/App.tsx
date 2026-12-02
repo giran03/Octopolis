@@ -9,8 +9,8 @@ import { TitleBar } from "./components/TitleBar";
 import { TooltipLayer } from "./components/Tooltip";
 import { trackDrags } from "./state/drag";
 import { isGoogleFont, loadGoogleFont } from "./lib/fonts";
-import { sidebarWidthForRowPx } from "./lib/sidebar";
-import { detectEditors, errorText, explorerFailsafeTripped, startupMark, knownFolders, OPEN_PATHS_EVENT, openInExplorer, WIN_E_EVENT, winEClaim, winEReady, winEShown, resolvePath, setKeepInTray, setSummon, setWindowCorners, startupPaths, type KnownFolder } from "./lib/ipc";
+import { hideSidebarDetails, sidebarIconOnly, sidebarWidthForRowPx } from "./lib/sidebar";
+import { conflictingHook, detectEditors, errorText, explorerFailsafeTripped, startupMark, knownFolders, OPEN_PATHS_EVENT, openInExplorer, WIN_E_EVENT, winEClaim, winEReady, winEShown, resolvePath, setKeepInTray, setSummon, setWindowCorners, startupPaths, type KnownFolder } from "./lib/ipc";
 import { classifyTarget, THIS_PC } from "./lib/launch";
 import { afterPaint, handleWinE } from "./lib/winE";
 import { startShellWindows } from "./state/shellWindows";
@@ -61,7 +61,6 @@ function applyTheme() {
   if (accent && isColor(accent)) root.style.setProperty("--accent", accent);
   root.dataset.density = settings.density();
   root.dataset.windowCorners = settings.windowCorners();
-  root.classList.toggle("sidebar-names-only", settings.rowPx() <= DENSITIES.compact || settings.sidebarNamesOnly());
   root.style.setProperty("--row", `${settings.rowPx()}px`);
   // The whole chrome (sidebar, tabs, toolbar, menus, status bar) follows the density, relative to "normal".
   const scale = settings.rowPx() / DENSITIES.normal;
@@ -160,6 +159,11 @@ function syncAppIcon() {
 
 export function App() {
   createEffect(applyTheme);
+  createEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("sidebar-names-only", hideSidebarDetails(settings.rowPx(), settings.sidebarNamesOnly(), sidebar.width()));
+    root.classList.toggle("sidebar-icon-only", sidebarIconOnly(settings.sidebarOpen(), sidebar.width()));
+  });
   syncAppIcon();
   createEffect(applyMotion);
   startVideoThumbPrefetch();
@@ -282,6 +286,14 @@ export function App() {
     dialogAssist.start();
     if (await explorerFailsafeTripped().catch(() => false)) {
       ui.toast("Octopolis didn't start properly twice, so folders open in File Explorer again. Turn it back on in Settings > General", undefined, 15000);
+    }
+    const hook = await conflictingHook().catch(() => null);
+    if (hook) {
+      ui.toast(
+        `${hook} detected — exclude octopolis.exe and msedgewebview2.exe in RivaTuner Statistics Server (RTSS) or set Application detection level to None.`,
+        undefined,
+        15000,
+      );
     }
     updater.start();
     rules.startScheduler();

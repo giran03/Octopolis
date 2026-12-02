@@ -385,6 +385,9 @@ input {
 .drive-free {
   font-size: 11px;
   color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 
@@ -3294,6 +3297,7 @@ textarea {
 
 .side-title-icon {
   color: var(--text-faint);
+  line-height: 1.15;
 }
 
 /* A remembered folder size that is being checked again. */
@@ -3651,6 +3655,33 @@ textarea {
   top: 50%;
   transform: translateY(-50%);
 }
+
+/* Icon-only sidebar rail: center icons and hide all labels, counts, and section titles. */
+:root.sidebar-icon-only .sidebar {
+  padding-inline: 4px;
+}
+:root.sidebar-icon-only .side-title,
+:root.sidebar-icon-only .side-count,
+:root.sidebar-icon-only .side-chevron,
+:root.sidebar-icon-only .section-action,
+:root.sidebar-icon-only .side-label,
+:root.sidebar-icon-only .side-two,
+:root.sidebar-icon-only .drive-text,
+:root.sidebar-icon-only .side-empty,
+:root.sidebar-icon-only .drive-eject {
+  display: none;
+}
+:root.sidebar-icon-only .side-head,
+:root.sidebar-icon-only .side-toggle {
+  justify-content: center;
+  padding-inline: 0;
+}
+:root.sidebar-icon-only .side-item,
+:root.sidebar-icon-only .side-item.drive.has-eject {
+  justify-content: center;
+  padding-inline: 0;
+  gap: 0;
+}
 /* ---------- disk space preview ---------- */
 .dialog.space-dialog {
   width: min(980px, calc(100vw - 32px));
@@ -3770,12 +3801,308 @@ textarea {
   background: var(--surface);
 }
 
+.space-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 0;
+  flex: none;
+}
+
+.space-iso-controls {
+  margin-left: auto;
+}
+
 .space-chart-wrap {
   flex: 1;
   min-height: 0;
   display: grid;
   place-items: center;
   padding: 16px;
+}
+
+/* 2D Bento treemap */
+.space-bento {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 260px;
+}
+
+.space-bento-tile {
+  position: absolute;
+  padding: 3px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+
+.space-bento-tile.clickable {
+  cursor: pointer;
+}
+
+.space-bento-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--tile-color) 28%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--tile-color) 55%, var(--border));
+  transition: transform 140ms var(--m-out, ease-out), filter 140ms ease-out, border-color 140ms ease-out;
+}
+
+.space-bento-tile.hot .space-bento-card {
+  filter: brightness(1.15);
+  border-color: var(--text);
+  transform: translateY(-1px);
+}
+
+.space-bento-subgrid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.34;
+  pointer-events: none;
+}
+
+.space-bento-sub {
+  position: absolute;
+  border: 1px solid var(--surface);
+  border-radius: 3px;
+}
+
+.space-bento-meta {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.55);
+}
+
+.space-bento-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-bento-size {
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+/* 3D Extruded Blocks */
+.space-iso-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 280px;
+  display: grid;
+  place-items: center;
+  perspective: 920px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+
+.space-iso-stage:active {
+  cursor: grabbing;
+}
+
+.space-iso-plane {
+  position: relative;
+  width: min(360px, 68%);
+  aspect-ratio: 1;
+  transform-style: preserve-3d;
+  transition: transform 220ms var(--m-out, ease-out);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.space-iso-stage.dragging .space-iso-plane {
+  transition: none;
+}
+
+.space-iso-block {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform-style: preserve-3d;
+  transition: transform 140ms var(--m-out, ease-out);
+}
+
+.space-iso-block.clickable {
+  cursor: pointer;
+}
+
+.space-iso-block.hot {
+  transform: translateZ(8px);
+}
+
+.space-iso-face {
+  position: absolute;
+  pointer-events: none;
+}
+
+.space-iso-top {
+  inset: 1px;
+  background: var(--tile-color);
+  border: 1px solid rgb(255 255 255 / 0.2);
+  border-radius: 2px;
+  transform: translateZ(var(--iso-z, 24px));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 4px;
+  text-align: center;
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.space-iso-block.hot .space-iso-top {
+  filter: brightness(1.16);
+  border-color: #fff;
+}
+
+.space-iso-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-iso-size {
+  font-size: 9.5px;
+  opacity: 0.9;
+}
+
+.space-iso-front {
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  height: var(--iso-z, 24px);
+  background: var(--tile-color);
+  filter: brightness(0.74);
+  transform-origin: bottom;
+  transform: rotateX(-90deg);
+}
+
+.space-iso-back {
+  left: 1px;
+  right: 1px;
+  top: 1px;
+  height: var(--iso-z, 24px);
+  background: var(--tile-color);
+  filter: brightness(0.66);
+  transform-origin: top;
+  transform: rotateX(90deg);
+}
+
+.space-iso-side {
+  top: 1px;
+  bottom: 1px;
+  right: 1px;
+  width: var(--iso-z, 24px);
+  background: var(--tile-color);
+  filter: brightness(0.58);
+  transform-origin: right;
+  transform: rotateY(90deg);
+}
+
+.space-iso-left {
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  width: var(--iso-z, 24px);
+  background: var(--tile-color);
+  filter: brightness(0.82);
+  transform-origin: left;
+  transform: rotateY(-90deg);
+}
+
+/* Icicle hierarchy */
+.space-icicle {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+}
+
+.space-icicle-root {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  height: 36px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.space-icicle-root.clickable {
+  cursor: pointer;
+}
+
+.space-icicle-row {
+  position: relative;
+  height: 44px;
+  width: 100%;
+}
+
+.space-icicle-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 7px;
+  border: 1px solid var(--surface);
+  border-radius: 4px;
+  color: #fff;
+  font-size: 11px;
+  overflow: hidden;
+  text-align: left;
+  transition: filter 140ms ease-out, border-color 140ms ease-out;
+}
+
+.space-icicle-bar.clickable {
+  cursor: pointer;
+}
+
+.space-icicle-bar.hot {
+  filter: brightness(1.16);
+  border-color: var(--text);
+  z-index: 2;
+}
+
+.space-icicle-label {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-icicle-size {
+  font-size: 10px;
+  opacity: 0.9;
+  flex: none;
 }
 
 .space-svg {
@@ -4386,7 +4713,22 @@ textarea {
 }
 
 .bin-row.tagged-row {
-  grid-template-columns: 22px 1fr auto;
+  grid-template-columns: 32px 1fr auto;
+}
+.tagged-thumb {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.tagged-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .tagged-row-actions {
   display: inline-flex;

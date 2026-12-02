@@ -18,6 +18,7 @@
         "minWidth": 760,
         "minHeight": 480,
         "backgroundColor": "#101216", "visible": false,
+        "create": false,
         "decorations": false,
         "shadow": true,
         "dragDropEnabled": false

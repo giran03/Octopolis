@@ -1,18 +1,26 @@
 # Changelog
 
-## [0.1.6] - Unreleased
+## [0.1.6] - 2026-12-02
 
 ### Added
 
 - **Ready right after sign-in**: While Use Octopolis instead of File Explorer is on, Octopolis starts hidden when you sign in, through a Task Scheduler logon task with no delay and above-normal priority, so the first Win+E or folder you open is already running. Turning the setting off removes the task.
+- **Icon-only sidebar rail**: Dragging the sidebar narrower now snaps smoothly to an icon-only rail before dragging further collapses it completely.
+- **Conflicting overlay hook warning**: When RivaTuner Statistics Server (`RTSSHooks64.dll`) is hooked into Octopolis on startup, a notification advises excluding `octopolis.exe` and `msedgewebview2.exe` to prevent WebView2 crashes.
 
 ### Changed
 
 - **Open folders aren't opened twice**: Opening a folder in a new tab, from the palette, or from outside the app now switches to the tab that already shows it, in any pane, instead of opening a second copy. Duplicate tab and New tab still make a copy.
+- **Narrow sidebar hides secondary details**: Resizing the sidebar narrower automatically hides drive free-space labels, usage bars, and recent-folder parent paths (keeping them in hover tooltips) so drive text never wraps onto multiple lines.
+- **Tags section shown by default**: The Tags section in the sidebar is now always visible even before you add your first tag.
+- **Thumbnails in Tagged items**: Tagged images and videos now display cached thumbnails in the Tagged items list instead of generic file icons.
+- **Disk space preview views**: Added **2D Bento**, interactive **3D** extruded blocks (drag to orbit), and **Icicle** hierarchy views alongside **Sunburst** in Disk space.
 
 ### Fixed
 
-- **Blank window after start**: If the web engine behind the window crashed, the window could stay empty until you restarted the app. Octopolis now restarts itself when that happens.
+- **Dropping into an empty Pinned section**: Dropping a folder into the Pinned section when it has no pinned items yet now reliably pins it.
+- **Blank window after start**: If the web engine behind the window crashes, Octopolis now recreates the window in-place (preserving active operations and background state), restarts as a fallback, or notifies you and exits cleanly instead of leaving an empty window.
+- **Cleaner diagnostics logs**: Repeated identical UI errors are throttled and benign `ResizeObserver loop` notifications are filtered out so they no longer flood `octopolis.log`.
 
 ## [0.1.5] - 2026-11-21
 

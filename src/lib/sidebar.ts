@@ -12,13 +12,34 @@ export const MAX_SIDEBAR_WIDTH = 380;
 export const COMPACT_SIDEBAR_WIDTH = 150;
 export const DEFAULT_SIDEBAR_WIDTH = 240;
 export const COMFORTABLE_SIDEBAR_WIDTH = 280;
+/** Snapped icon-only rail width (shows only icons). */
+export const SIDEBAR_ICON_ONLY_WIDTH = 56;
+/** Dragging below this width snaps to the icon-only rail before collapsing. */
+export const SIDEBAR_ICON_ONLY_THRESHOLD = 110;
 /** Dragging the sidebar to or below this width snaps it closed ("Collapsed sidebar"). */
-export const SIDEBAR_COLLAPSE_THRESHOLD = 100;
+export const SIDEBAR_COLLAPSE_THRESHOLD = 32;
 /** Below this sidebar width, the 7 footer tool buttons move to the window status bar. */
 export const SIDEBAR_FOOT_BREAKPOINT = 224;
+/** Below this sidebar width, secondary labels (parent path, usage bar, drive free space) hide to avoid multi-line wrapping. */
+export const SIDEBAR_DETAILS_BREAKPOINT = 180;
 
 export const clampSidebarWidth = (w: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(w)));
 export const compactFooterTools = (sidebarOpen: boolean, sidebarWidth: number) => !sidebarOpen || sidebarWidth < SIDEBAR_FOOT_BREAKPOINT;
+export const sidebarIconOnly = (sidebarOpen: boolean, sidebarWidth: number) => sidebarOpen && sidebarWidth < SIDEBAR_ICON_ONLY_THRESHOLD;
+export const hideSidebarDetails = (rowPx: number, sidebarNamesOnly: boolean, sidebarWidth: number) =>
+  rowPx <= DENSITIES.compact || sidebarNamesOnly || sidebarWidth < SIDEBAR_DETAILS_BREAKPOINT;
+
+export type SidebarSnap =
+  | { kind: "collapsed" }
+  | { kind: "icon-only"; width: number }
+  | { kind: "free"; width: number };
+
+/** Resolves a dragged sidebar width into its snap level: collapsed, icon-only rail, or free width. */
+export function resolveSidebarDrag(nextWidth: number): SidebarSnap {
+  if (nextWidth <= SIDEBAR_COLLAPSE_THRESHOLD) return { kind: "collapsed" };
+  if (nextWidth < SIDEBAR_ICON_ONLY_THRESHOLD) return { kind: "icon-only", width: SIDEBAR_ICON_ONLY_WIDTH };
+  return { kind: "free", width: clampSidebarWidth(nextWidth) };
+}
 
 /** Target sidebar width for the current density / row height setting. */
 export function sidebarWidthForRowPx(rowPx: number): number {

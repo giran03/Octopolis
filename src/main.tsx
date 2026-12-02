@@ -2,6 +2,7 @@ import { ErrorBoundary } from "solid-js";
 import { render } from "solid-js/web";
 import { App } from "./App";
 import { diagLog } from "./lib/ipc";
+import { createErrorLogger } from "./lib/errorLog";
 import "./styles.css";
 import "./motion.css";
 import "./settings.css";
@@ -22,10 +23,7 @@ document.addEventListener(
 );
 
 // Uncaught errors go to the local diagnostics log (Settings › Advanced › Open log folder).
-const logError = (what: unknown) => {
-  const text = what instanceof Error ? `${what.message} | ${what.stack ?? ""}` : String(what);
-  void diagLog("error", text.slice(0, 1500)).catch(() => undefined);
-};
+const logError = createErrorLogger((text) => diagLog("error", text));
 window.addEventListener("error", (e) => logError(e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => logError(e.reason));
 

@@ -36,6 +36,18 @@ pub(crate) async fn off_main<T: Send + 'static>(f: impl FnOnce() -> Result<T, St
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+/// Builds the `"main"` WebView2 window from `tauri.conf.json`, isolating dev profile data
+/// from release builds so they do not share a WebView2 cache.
+pub fn create_main_window(app: &tauri::AppHandle, show: bool) -> tauri::Result<tauri::WebviewWindow> {
+    let cfg = &app.config().app.windows[0];
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, cfg)?;
+    #[cfg(debug_assertions)]
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        builder = builder.data_directory(dir.join("EBWebView-dev"));
+    }
+    builder.visible(show).build()
+}
+
 pub fn run() {
     // `Octopolis.exe --restore-explorer` gives folders back to File Explorer
     // without opening a window (also usable if the app can't start, and run
@@ -96,15 +108,14 @@ pub fn run() {
         .setup(|app| {
             diag::init(app.handle());
             // Started at sign-in (--background): stay hidden until a hotkey, the tray or a second launch asks for the window.
-            // The window is created hidden in tauri.conf.json so nothing flashes; a normal start shows it right here.
-            if !startup::is_background_start() && let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-            }
+            // The window is not auto-created in tauri.conf.json (`create: false`) so nothing flashes and dev uses its own WebView2 profile.
+            let show = !startup::is_background_start();
+            create_main_window(app.handle(), show)?;
             launch::init(app.handle());
             win_e_cmd::init(app.handle());
             icon_cmd::restore(app.handle());
             dormant::watch_failures(app.handle());
-            if startup::is_background_start() {
+            if !show {
                 dormant::sync(app.handle());
             }
             std::thread::spawn(system::repair_explorer_mode);
@@ -257,6 +268,7 @@ pub fn run() {
             update_cmd::update_install,
             watch::watch_dir,
             watch::unwatch_dir,
+            dormant::conflicting_hook,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Octopolis")

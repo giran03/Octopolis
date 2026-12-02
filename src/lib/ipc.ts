@@ -520,6 +520,8 @@ export const explorerModeSet = (on: boolean) => invoke<ExplorerMode>("explorer_m
 export const explorerMenuSet = (on: boolean) => invoke<ExplorerMode>("explorer_menu_set", { on });
 /** True once after Octopolis failed to start twice and gave folders back to File Explorer. */
 export const explorerFailsafeTripped = () => invoke<boolean>("explorer_failsafe_tripped");
+/** Name of a known conflicting DLL/hook injected into the process (e.g. RTSS), or null. */
+export const conflictingHook = () => invoke<string | null>("conflicting_hook");
 /** Files another app asked to be shown ("Show in folder"), all in one folder a tab is showing. */
 export interface ShowItems {
   readonly folder: string;
