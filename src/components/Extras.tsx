@@ -3,6 +3,7 @@ import { createEffect, createMemo, createResource, createSignal, Index, on, onCl
 import * as A from "../actions";
 import { formatSize } from "../lib/format";
 import { listDir, thumbnail } from "../lib/ipc";
+import { enqueue, Priority } from "../lib/thumbQueue";
 import { baseOf, createBuilder, decodeBatch, isDir, snapshot, type Listing } from "../lib/listing";
 import { baseName, joinPath, parentPath } from "../lib/paths";
 import { selectAt } from "../lib/selection";
@@ -42,25 +43,17 @@ export function PromptDialog(props: { title: string; label: string; initial?: st
 
 const MAX_THUMBS = 1500;
 const MAX_THUMB_BYTES = 48 * 1024 * 1024;
-/** Icons and thumbnails asked of Windows at once: a picker full of them must not flood the shell. */
-const MAX_AT_ONCE = 8;
-let running = 0;
-const waiting: (() => void)[] = [];
-const turn = async <T,>(job: () => Promise<T>): Promise<T> => {
-  if (running >= MAX_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
-  try {
-    return await job();
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
-};
 /** Thumbnail URLs, oldest first. Visible cells stay recent, so they are never evicted. */
 const thumbs = new Map<string, string>();
 const thumbBytes = new Map<string, number>();
 let totalThumbBytes = 0;
-const pendingThumbs = new Map<string, Promise<string | null>>();
+/** A request on its way, shared by every tile that wants the same picture; it is dropped when none still does. */
+interface PendingThumb {
+  readonly promise: Promise<string | null>;
+  users: number;
+  readonly cancel: () => boolean;
+}
+const pendingThumbs = new Map<string, PendingThumb>();
 
 export const gridThumbCount = () => thumbs.size;
 export const gridThumbBytes = () => totalThumbBytes;
@@ -75,53 +68,80 @@ export function clearGridThumbs() {
 /** A thumbnail that is already loaded, so a tile can show it on its first frame. */
 export const peekThumb = (key: string): string | null => thumbs.get(key) ?? null;
 
-export function loadThumb(key: string, path: string, px: number, iconOnly = false): Promise<string | null> {
-  if (!settings.showThumbnails()) return Promise.resolve(null);
+function storeThumb(key: string, b: ArrayBuffer): string {
+  while (thumbs.size >= MAX_THUMBS || (thumbs.size > 0 && totalThumbBytes + b.byteLength > MAX_THUMB_BYTES)) {
+    const oldest = thumbs.keys().next().value as string;
+    URL.revokeObjectURL(thumbs.get(oldest)!);
+    thumbs.delete(oldest);
+    totalThumbBytes -= thumbBytes.get(oldest) ?? 0;
+    thumbBytes.delete(oldest);
+  }
+  const u = URL.createObjectURL(new Blob([b], { type: "image/png" }));
+  thumbs.set(key, u);
+  thumbBytes.set(key, b.byteLength);
+  totalThumbBytes += b.byteLength;
+  return u;
+}
+
+const NOTHING = () => {};
+
+/**
+ * Asks for a thumbnail. Call `release` once the picture is no longer wanted (the tile scrolled away or shows
+ * another file): if no other tile wants it and it has not been asked of Windows yet, it is never fetched.
+ */
+export function wantThumb(key: string, path: string, px: number, iconOnly = false): { promise: Promise<string | null>; release: () => void } {
+  if (!settings.showThumbnails()) return { promise: Promise.resolve(null), release: NOTHING };
   const known = thumbs.get(key);
   if (known) {
     thumbs.delete(key);
     thumbs.set(key, known); // mark as recently used
-    return Promise.resolve(known);
+    return { promise: Promise.resolve(known), release: NOTHING };
   }
-  let pending = pendingThumbs.get(key);
-  if (!pending) {
-    pending = turn(() => thumbnail(path, px, iconOnly))
-      .then(
-        (b) => {
-          while (thumbs.size >= MAX_THUMBS || (thumbs.size > 0 && totalThumbBytes + b.byteLength > MAX_THUMB_BYTES)) {
-            const oldest = thumbs.keys().next().value as string;
-            URL.revokeObjectURL(thumbs.get(oldest)!);
-            thumbs.delete(oldest);
-            totalThumbBytes -= thumbBytes.get(oldest) ?? 0;
-            thumbBytes.delete(oldest);
-          }
-          const u = URL.createObjectURL(new Blob([b], { type: "image/png" }));
-          thumbs.set(key, u);
-          thumbBytes.set(key, b.byteLength);
-          totalThumbBytes += b.byteLength;
-          return u;
-        },
-        () => null,
-      )
-      .finally(() => pendingThumbs.delete(key));
-    pendingThumbs.set(key, pending);
+  let entry = pendingThumbs.get(key);
+  if (!entry) {
+    const q = enqueue(() => thumbnail(path, px, iconOnly), Priority.Thumb);
+    const made: PendingThumb = {
+      promise: q.promise
+        .then((b) => storeThumb(key, b), () => null)
+        .finally(() => pendingThumbs.get(key) === made && pendingThumbs.delete(key)),
+      users: 0,
+      cancel: q.cancel,
+    };
+    pendingThumbs.set(key, made);
+    entry = made;
   }
-  return pending;
+  const mine = entry;
+  mine.users++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (--mine.users === 0 && mine.cancel() && pendingThumbs.get(key) === mine) pendingThumbs.delete(key);
+  };
+  return { promise: mine.promise, release };
 }
+
+/** Loads a thumbnail that stays wanted until it arrives. */
+export const loadThumb = (key: string, path: string, px: number, iconOnly = false): Promise<string | null> => wantThumb(key, path, px, iconOnly).promise;
 
 /** The picture of an item at `size` pixels: its thumbnail (made in a few set sizes, so zooming reuses them), else its icon. */
 export function GridThumb(props: { path: string; modified: number; virtual: boolean; name: string; dir: boolean; online?: boolean; size: number }) {
-  const [url, setUrl] = createSignal<string | null>(null);
   const px = () => thumbBucket(props.size);
   // A folder can wear the Windows icon of a special folder; its picture is then that folder's.
   const source = () => (props.dir ? folderIcons.source(props.path) : undefined);
   const key = () => `${source() ?? props.path}|${props.modified}|${px()}|${source() ? "i" : "t"}`;
+  // A picture already loaded shows on the first frame, with no icon flashing first.
+  const [url, setUrl] = createSignal<string | null>(peekThumb(key()));
   createEffect(
     on(key, (k) => {
-      setUrl(null);
+      const cached = peekThumb(k);
+      setUrl(cached);
       // Reading an online-only file would download it just to draw a thumbnail.
-      if (props.virtual || props.online) return;
-      void loadThumb(k, source() ?? props.path, px(), source() !== undefined).then((u) => {
+      if (cached || props.virtual || props.online) return;
+      const req = wantThumb(k, source() ?? props.path, px(), source() !== undefined);
+      // Scrolled away or showing another file before it arrived: nobody needs it any more.
+      onCleanup(req.release);
+      void req.promise.then((u) => {
         if (key() === k) setUrl(u);
       });
     }),

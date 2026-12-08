@@ -86,6 +86,72 @@ impl Index {
     pub fn full_path(&self, i: u32) -> PathBuf {
         self.root.join(self.rel_path(i))
     }
+
+    /// The folder at `rel` (relative to the root, `\` or `/` separated, any case), if the index holds it.
+    pub fn find_dir(&self, rel: &str) -> Option<u32> {
+        let mut cur = ROOT;
+        for part in rel.split(['\\', '/']).filter(|p| !p.is_empty()) {
+            cur = (0..self.len()).find(|&i| self.parents[i] == cur && self.kinds[i] == EntryKind::Dir && self.names[i].eq_ignore_ascii_case(part))? as u32;
+        }
+        (cur != ROOT).then_some(cur)
+    }
+
+    /// Every entry inside folder `dir` (at any depth), as a bit set indexed by entry. One pass, each entry's
+    /// answer reused by everything below it, so it costs about as much as reading the parents once.
+    pub fn subtree(&self, dir: u32) -> Vec<u64> {
+        const UNKNOWN: u8 = 0;
+        const IN: u8 = 1;
+        const OUT: u8 = 2;
+        let n = self.len();
+        let mut state = vec![UNKNOWN; n];
+        let mut path = Vec::new();
+        for i in 0..n {
+            if state[i] != UNKNOWN {
+                continue;
+            }
+            let mut cur = i as u32;
+            path.push(cur);
+            let verdict = loop {
+                let p = self.parents[cur as usize];
+                if p == dir {
+                    break IN;
+                }
+                if p == ROOT {
+                    break OUT;
+                }
+                match state[p as usize] {
+                    UNKNOWN => {
+                        path.push(p);
+                        cur = p;
+                    }
+                    known => break known,
+                }
+            };
+            for &e in &path {
+                state[e as usize] = verdict;
+            }
+            path.clear();
+        }
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        for (i, s) in state.iter().enumerate() {
+            if *s == IN {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        bits
+    }
+
+    /// Whether entry `i` lies somewhere inside folder `dir`.
+    pub fn is_under(&self, i: u32, dir: u32) -> bool {
+        let mut cur = self.parents[i as usize];
+        while cur != ROOT {
+            if cur == dir {
+                return true;
+            }
+            cur = self.parents[cur as usize];
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -101,6 +167,26 @@ mod tests {
         assert_eq!(ix.rel_path(f), r"a\b\f.txt");
         assert_eq!(ix.rel_path(a), "a");
         assert_eq!(ix.full_path(f), PathBuf::from(r"C:\r\a\b\f.txt"));
+    }
+
+    #[test]
+    fn finds_folders_and_what_lies_inside_them() {
+        let mut ix = Index::new(PathBuf::from(r"C:\r"));
+        let a = ix.push("Alpha", ROOT, EntryKind::Dir, 0, 0, 0);
+        let b = ix.push("beta", a, EntryKind::Dir, 0, 0, 0);
+        let f = ix.push("f.txt", b, EntryKind::File, 0, 3, 0);
+        let g = ix.push("g.txt", ROOT, EntryKind::File, 0, 3, 0);
+        assert_eq!(ix.find_dir(r"alpha\BETA"), Some(b));
+        assert_eq!(ix.find_dir("alpha/beta/"), Some(b));
+        assert_eq!(ix.find_dir("missing"), None);
+        assert_eq!(ix.find_dir(""), None);
+        assert!(ix.is_under(f, a) && ix.is_under(f, b));
+        assert!(!ix.is_under(g, a) && !ix.is_under(b, b));
+        let inside = |bits: &[u64], i: u32| bits[i as usize / 64] & (1 << (i % 64)) != 0;
+        let under_a = ix.subtree(a);
+        assert!(inside(&under_a, b) && inside(&under_a, f) && !inside(&under_a, a) && !inside(&under_a, g));
+        let under_b = ix.subtree(b);
+        assert!(inside(&under_b, f) && !inside(&under_b, b) && !inside(&under_b, a));
     }
 
     #[test]

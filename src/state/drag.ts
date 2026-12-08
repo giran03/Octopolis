@@ -15,6 +15,25 @@ export const dragState = {
   native: false,
 };
 
+let pendingPress: ((e: MouseEvent) => void) | null = null;
+
+/** Runs `click` when the button comes up, unless a drag starts first (cancelPendingPress). */
+export function clickOnRelease(click: () => void) {
+  cancelPendingPress();
+  const fn = (e: MouseEvent) => {
+    pendingPress = null;
+    if (e.button === 0) click();
+  };
+  pendingPress = fn;
+  window.addEventListener("mouseup", fn, { once: true, capture: true });
+}
+
+/** A drag started: the press that began it was not a click. */
+export function cancelPendingPress() {
+  if (pendingPress) window.removeEventListener("mouseup", pendingPress, true);
+  pendingPress = null;
+}
+
 /** How long a drag must rest on a folder, breadcrumb or tab before it opens. */
 export const SPRING_MS = 650;
 let springKey: string | null = null;

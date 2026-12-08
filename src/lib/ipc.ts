@@ -85,6 +85,46 @@ export function search(
 
 export const cancelSearch = (tabId: string) => invoke<void>("cancel_search", { tabId });
 
+export interface QuickHit {
+  /** Full path. */
+  readonly path: string;
+  readonly dir: boolean;
+  readonly size: number;
+  readonly modified: number;
+  readonly attrs: number;
+  /** Fuzzy score, higher is better (0 when the query has only filters). */
+  readonly score: number;
+}
+
+export interface QuickResult {
+  readonly hits: QuickHit[];
+  readonly matched: number;
+  readonly indexed: number;
+  /** Set when this call had to build the index. */
+  readonly indexMs: number | null;
+  readonly elapsedMs: number;
+}
+
+/**
+ * The best `limit` matches below `root` for the search-bar finder, in one reply. A newer call with the same
+ * `finderId` cancels the older one (which then rejects with "cancelled"). `limit` 0 only builds the index.
+ */
+export const quickSearch = (finderId: string, root: string, query: string, limit: number) => invoke<QuickResult>("quick_search", { finderId, root, query, limit });
+
+export interface DrivesResult {
+  readonly hits: QuickHit[];
+  readonly matched: number;
+  readonly indexed: number;
+  /** Drives searched (roots such as `C:\`). */
+  readonly searched: string[];
+  /** Drives still being indexed: ask again to include them once they are ready. */
+  readonly pending: string[];
+  readonly elapsedMs: number;
+}
+
+/** The finder on the All Drives page: the best `limit` matches across every local drive's index. */
+export const quickSearchDrives = (finderId: string, query: string, limit: number) => invoke<DrivesResult>("quick_search_drives", { finderId, query, limit });
+
 export interface Resolved {
   dir: string;
   select: string | null;
@@ -412,7 +452,14 @@ export type ChecksumKind = "blake3" | "sha256" | "md5";
 export const fileProperties = (path: string) => invoke<FileProperties>("file_properties", { path });
 /** Properties of many paths in one call; null for one that can't be read. */
 export const filePropertiesMany = (paths: string[]) => invoke<(FileProperties | null)[]>("file_properties_many", { paths });
-export const setFileAttributes = (paths: string[], attributes: FileAttributes) => invoke<void>("set_file_attributes", { paths, attributes });
+export interface DetailGroup {
+  readonly title: string;
+  /** [property name, value as Windows formats it]. */
+  readonly rows: readonly (readonly [string, string])[];
+}
+/** The shell's Details list for one item: only the properties its type has and that are filled in. */
+export const fileDetails = (path: string) => invoke<DetailGroup[]>("file_details", { path });
+export const setFileAttributes =(paths: string[], attributes: FileAttributes) => invoke<void>("set_file_attributes", { paths, attributes });
 export const setFileTimes = (path: string, times: { createdMs?: number; modifiedMs?: number; accessedMs?: number }) =>
   invoke<void>("set_file_times", { path, createdMs: times.createdMs ?? null, modifiedMs: times.modifiedMs ?? null, accessedMs: times.accessedMs ?? null });
 export const fileChecksum = (path: string, kind: ChecksumKind) => invoke<string>("file_checksum", { path, kind });

@@ -5,15 +5,15 @@ import * as A from "../actions";
 import { formatDate, formatSize, typeLabel, withoutExtension } from "../lib/format";
 import { baseOf, cloudState, isDir, isHidden } from "../lib/listing";
 import { sameVolume } from "../lib/paths";
-import { cellsInRect, selectAt } from "../lib/selection";
+import { cellsInRect, keepsSelectionOnPress, selectAt } from "../lib/selection";
 import { BENTO_GAP, bentoRowHeight, CONTENT_ROW, iconCell, LIST_COLUMN_W, thumbBucket, TILE } from "../lib/viewZoom";
 import { mediaTagLabel, mediaTagVar } from "../lib/themes";
 import { readDrop } from "../lib/webdrop";
-import { cancelSpring, carriesPaths, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
+import { cancelPendingPress, cancelSpring, carriesPaths, clickOnRelease, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
 import { ops } from "../state/ops";
 import { settings } from "../state/settings";
 import type { TabModel } from "../state/tab";
-import { GridThumb, loadThumb, peekThumb } from "./Extras";
+import { GridThumb, peekThumb, wantThumb } from "./Extras";
 import { ListState } from "./FileList";
 import { FileIcon, PathIcon } from "./Icons";
 import { createMarquee } from "./marquee";
@@ -33,6 +33,7 @@ const PAD = 6;
 
 /** Starts dragging the items under `pos`: the selection, or just that item. Real files go out to Windows' own drag. */
 function itemDragStart(e: DragEvent, tab: TabModel, pos: number) {
+  cancelPendingPress();
   const view = tab.view();
   if (!tab.selection().has(view[pos])) {
     tab.setSelection(new Set([view[pos]]));
@@ -149,7 +150,11 @@ function useEntries(props: Omit<ViewProps, "onReady">) {
         const entry = entryAt(pos());
         const onName = !!(e.target as HTMLElement).closest(".grid-name, .list-name, .content-name");
         const slow = onName && !e.ctrlKey && !e.shiftKey && t.selection().size === 1 && t.selection().has(entry);
-        select(e, pos());
+        // Pressing a selected item keeps the whole selection, so it can all be dragged; a plain click narrows it on release.
+        if (keepsSelectionOnPress(t.selection(), entry, { ctrl: e.ctrlKey, shift: e.shiftKey })) {
+          const p = pos();
+          clickOnRelease(() => entryAt(p) === entry && select(e, p));
+        } else select(e, pos());
         if (slow) A.slowClickRename(t, entry);
         else A.cancelSlowRename();
       }
@@ -548,7 +553,9 @@ function BentoPicture(props: { tab: TabModel; entry: number; px: number }) {
       if (!prev || prev[0] !== k) setUrl(null);
       if (props.tab.archive() || !settings.showThumbnails()) return;
       if (cloudState(l().attrs[props.entry]) === "online") return;
-      void loadThumb(id, path(), px, false).then((u) => {
+      const req = wantThumb(id, path(), px, false);
+      onCleanup(req.release);
+      void req.promise.then((u) => {
         if (key() === k && props.px === px && u) setUrl(u);
       });
     }),

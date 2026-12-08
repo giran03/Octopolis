@@ -2,6 +2,21 @@
 
 ## [0.1.7] - Unreleased
 
+### Added
+
+- **Find files from the search bar**: The search bar at the top right now opens a finder as you type, like the command palette but for files and folders. It suggests matches in this folder and in every subfolder (a few milliseconds once the folder is indexed; subfolders of an indexed folder need no indexing of their own), shows the rest of the likeliest name faintly so Tab completes it, completes filters such as `ext:`, `type:`, `dm:`, `size:` and `tag:`, and ranks what you opened before higher. Enter opens, Ctrl+Enter shows the item in its folder, Alt+Enter opens Properties, and Shift+Enter shows every result in the list. With an empty box it offers your recent searches and what you recently opened here. On the All Drives page the finder searches every fixed and removable drive at once: each drive is indexed in the background the first time, its results join as it becomes ready, and later searches use the indexes kept in memory.
+
+- **Details page in Properties**: Properties has a General / Details switch. Details lists what Windows knows about the item, grouped as in Explorer and only what that file has: dimensions and resolution for pictures, length and bit rate for music and video, authors for documents, plus owner and computer. "Copy all details" copies the list. The General page is regrouped into cards, with a copy button for the path and a bar showing how full the drive is.
+
+### Fixed
+
+- **Dragging several files at once**: Pressing a file that is part of a selection no longer narrows the selection to that one file, so dragging it now carries every selected item (to another folder, Explorer, a browser or a chat app). A plain click without dragging still selects just that file, as in File Explorer.
+- **Automatic view remembers each folder**: With Automatic view on, a folder now opens in the view Auto first chose for it (or the one you last picked) on every later visit, instead of being judged again and sometimes switching away from Details. Choose Auto in the View menu to have it look at the folder afresh.
+
+### Changed
+
+- **Faster thumbnails while scrolling**: Thumbnails and icons now load what is on screen first, skip pictures you have already scrolled past, and are produced faster, so large picture and video folders fill in sooner.
+
 ## [0.1.6] - 2026-12-02
 
 ### Added

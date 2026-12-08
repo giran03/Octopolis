@@ -411,6 +411,23 @@ pub async fn file_properties_many(paths: Vec<PathBuf>) -> Result<Vec<Option<Prop
     crate::off_main(move || Ok(paths.iter().map(|p| properties_of(p).ok()).collect())).await
 }
 
+#[derive(Serialize)]
+pub struct DetailGroupDto {
+    title: String,
+    rows: Vec<(String, String)>,
+}
+
+/// The shell's Details list for a file: only what this file type has and fills in.
+#[tauri::command]
+pub async fn file_details(path: PathBuf) -> Result<Vec<DetailGroupDto>, String> {
+    crate::off_main(move || {
+        octo_core::shell_props::details(&path)
+            .map(|groups| groups.into_iter().map(|g| DetailGroupDto { title: g.title, rows: g.rows }).collect())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Sets read-only / hidden / system / archive on every path at once.
 #[tauri::command]
 pub async fn set_file_attributes(paths: Vec<PathBuf>, attributes: AttributesDto) -> Result<(), String> {

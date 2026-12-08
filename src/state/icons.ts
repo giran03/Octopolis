@@ -2,6 +2,7 @@
 import { createSignal, type Accessor } from "solid-js";
 import { settings } from "./settings";
 import { thumbnail } from "../lib/ipc";
+import { enqueue, Priority } from "../lib/thumbQueue";
 import { extensionOf } from "../lib/paths";
 
 const ICON_PX = 32;
@@ -70,7 +71,7 @@ export function iconFor(path: string, name: string, isDir: boolean, exact = fals
     trimPerFile();
   }
   const load = (attempt: number) =>
-    thumbnail(path, ICON_PX, true).then(
+    enqueue(() => thumbnail(path, ICON_PX, true), Priority.Icon).promise.then(
       (buf) => {
         if (cache.get(key) === url) setUrl(URL.createObjectURL(new Blob([buf], { type: "image/png" })));
       },

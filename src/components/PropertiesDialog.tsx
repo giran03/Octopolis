@@ -1,12 +1,25 @@
-// Properties (Alt+Enter): details, editable dates and attributes, and checksums.
+// Properties (Alt+Enter): a General page (editable dates and attributes,
+// checksums) and a Details page with the shell's own property list.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { formatDate, formatSize, typeLabel } from "../lib/format";
-import { errorText, fileChecksum, folderStats, filePropertiesMany, setFileAttributes, setFileTimes, type ChecksumKind, type FileAttributes, type FileProperties } from "../lib/ipc";
+import { errorText, fileChecksum, fileDetails, folderStats, filePropertiesMany, setFileAttributes, setFileTimes, type ChecksumKind, type FileAttributes, type FileProperties } from "../lib/ipc";
 import { baseName, parentPath, samePath } from "../lib/paths";
 import { ui } from "../state/ui";
 import { workspace } from "../state/workspace";
 import { Checkbox } from "./Checkbox";
 import { DateTimeField } from "./DateTimeField";
+import { FileIcon, MaterialIcon } from "./Icons";
+import { Segmented } from "./settings/controls";
+
+type Page = "general" | "details";
+const PAGES = [
+  { value: "general", label: "General" },
+  { value: "details", label: "Details" },
+] as const;
+// The page last looked at, kept while the app runs.
+const [page, setPage] = createSignal<Page>("general");
+
+const copyText = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => ui.toast(`${what} copied`), () => ui.toast("Couldn't copy"));
 
 const CHECKSUMS: readonly { kind: ChecksumKind; label: string }[] = [
   { kind: "sha256", label: "SHA-256" },
@@ -93,6 +106,15 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
     return times.length ? `${formatDate(Math.min(...times))} – ${formatDate(Math.max(...times))}` : "";
   };
 
+  const showDetails = () => single() && page() === "details";
+  const summary = () => {
+    const p = first();
+    if (!single()) return `${formatSize(totalSize())} in all`;
+    if (!p) return "";
+    const kind = typeLabel(baseName(props.paths[0]), p.isDir);
+    return p.isDir ? kind : `${kind} · ${formatSize(p.size)}`;
+  };
+
   return (
     <div class="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div
@@ -105,134 +127,170 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
           if (e.key === "Escape") close();
         }}
       >
-        <h2 id="props-title" title={props.paths.join("\n")}>
-          {title()}
-        </h2>
+        <header class="props-head">
+          <span class="props-icon">
+            <FileIcon name={single() ? baseName(props.paths[0]) : ""} isDir={single() ? !!first()?.isDir : false} link={!!first()?.linkTarget} size={32} />
+          </span>
+          <div class="props-heading">
+            <h2 id="props-title" title={props.paths.join("\n")}>
+              {title()}
+            </h2>
+            <span class="props-summary">{summary()}</span>
+          </div>
+          <Show when={single()}>
+            <Segmented label="Properties page" value={page()} options={PAGES} onChange={setPage} />
+          </Show>
+        </header>
         <Show when={info()} fallback={<p class="muted">Reading…</p>}>
-          <dl class="props-grid">
-            <Show when={single() && first()}>
-              {(p) => (
-                <>
-                  <dt>Type</dt>
-                  <dd>
-                    {typeLabel(baseName(props.paths[0]), p().isDir)}
-                    {p().linkTarget ? " (link)" : ""}
-                  </dd>
-                  <dt>Location</dt>
-                  <dd class="props-path">{parentPath(props.paths[0]) ?? props.paths[0]}</dd>
-                  <dt>Full path</dt>
-                  <dd class="props-path">{props.paths[0]}</dd>
-                  <Show when={p().linkTarget}>
-                    <dt>Points to</dt>
-                    <dd class="props-path">{p().linkTarget}</dd>
-                  </Show>
-                </>
-              )}
-            </Show>
-            <dt>Size</dt>
-            <dd>
-              {single() && first()?.isDir ? (
-                <Show when={stats()} fallback={<span class="muted">{stats.error ? "Couldn't measure this folder" : "Calculating…"}</span>}>
-                  {(s) => `${formatSize(s().bytes)} (${s().bytes.toLocaleString()} bytes)`}
+          <Show when={!showDetails()} fallback={<Details path={props.paths[0]} />}>
+            <section class="props-card">
+              <dl class="props-grid">
+                <Show when={single() && first()}>
+                  {(p) => (
+                    <>
+                      <dt>Type</dt>
+                      <dd>
+                        {typeLabel(baseName(props.paths[0]), p().isDir)}
+                        {p().linkTarget ? " (link)" : ""}
+                      </dd>
+                      <dt>Location</dt>
+                      <dd class="props-path">
+                        <span>{parentPath(props.paths[0]) ?? props.paths[0]}</span>
+                        <button class="props-copy" title="Copy full path" aria-label="Copy full path" onClick={() => void copyText(props.paths[0], "Path")}>
+                          <MaterialIcon name="content_copy" size={14} />
+                        </button>
+                      </dd>
+                      <Show when={p().linkTarget}>
+                        <dt>Points to</dt>
+                        <dd class="props-path">{p().linkTarget}</dd>
+                      </Show>
+                    </>
+                  )}
                 </Show>
-              ) : (
-                `${formatSize(totalSize())} (${totalSize().toLocaleString()} bytes)`
-              )}
-            </dd>
-            <Show when={single() && first()?.isDir && stats()}>
-              {(s) => (
-                <>
-                  <dt>Contains</dt>
+                <dt>Size</dt>
+                <dd>
+                  {single() && first()?.isDir ? (
+                    <Show when={stats()} fallback={<span class="muted">{stats.error ? "Couldn't measure this folder" : "Calculating…"}</span>}>
+                      {(s) => (
+                        <>
+                          {formatSize(s().bytes)} <span class="muted">({s().bytes.toLocaleString()} bytes)</span>
+                        </>
+                      )}
+                    </Show>
+                  ) : (
+                    <>
+                      {formatSize(totalSize())} <span class="muted">({totalSize().toLocaleString()} bytes)</span>
+                    </>
+                  )}
+                </dd>
+                <Show when={single() && first()?.sizeOnDisk != null}>
+                  <dt>On disk</dt>
+                  <dd>{formatSize(first()!.sizeOnDisk!)}</dd>
+                </Show>
+                <Show when={single() && first()?.isDir && stats()}>
+                  {(s) => (
+                    <>
+                      <dt>Contains</dt>
+                      <dd>
+                        {s().files.toLocaleString()} {s().files === 1 ? "file" : "files"}, {s().folders.toLocaleString()} {s().folders === 1 ? "folder" : "folders"}
+                      </dd>
+                    </>
+                  )}
+                </Show>
+                <Show when={single() && first()?.flags.length}>
+                  <dt>Flags</dt>
+                  <dd>{first()!.flags.join(", ")}</dd>
+                </Show>
+                <Show when={single() && first()?.hardLinks && first()!.hardLinks > 1}>
+                  <dt>Hard links</dt>
+                  <dd>{first()!.hardLinks} names share this file's contents</dd>
+                </Show>
+                <Show when={single() && first()?.streams.length}>
+                  <dt>Extra streams</dt>
                   <dd>
-                    {s().files.toLocaleString()} {s().files === 1 ? "file" : "files"}, {s().folders.toLocaleString()} {s().folders === 1 ? "folder" : "folders"}
+                    <For each={first()!.streams}>
+                      {([name, size]) => (
+                        <div>
+                          {name} · {formatSize(size)}
+                          <Show when={STREAM_NOTES[name]}>
+                            <span class="muted"> ({STREAM_NOTES[name]})</span>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
                   </dd>
-                </>
-              )}
-            </Show>
-            <Show when={single() && first()?.flags.length}>
-              <dt>Flags</dt>
-              <dd>{first()!.flags.join(", ")}</dd>
-            </Show>
-            <Show when={single() && first()?.volume}>
-              {(v) => (
-                <>
-                  <dt>Drive</dt>
-                  <dd>
-                    {v().root}
-                    {v().fs ? ` · ${v().fs}` : ""} · {formatSize(v().free)} free of {formatSize(v().total)}
-                  </dd>
-                </>
-              )}
-            </Show>
-            <Show when={single() && first()?.sizeOnDisk != null}>
-              <dt>On disk</dt>
-              <dd>{formatSize(first()!.sizeOnDisk!)}</dd>
-            </Show>
+                </Show>
+                <Show when={!single() && range()}>
+                  <dt>Modified</dt>
+                  <dd class="muted">{range()}</dd>
+                </Show>
+              </dl>
+              <Show when={single() && first()?.volume}>
+                {(v) => (
+                  <div class="props-drive" title={`${formatSize(v().total - v().free)} used`}>
+                    <div class="props-drive-text">
+                      <span>
+                        {v().root}
+                        {v().fs ? ` · ${v().fs}` : ""}
+                      </span>
+                      <span class="muted">
+                        {formatSize(v().free)} free of {formatSize(v().total)}
+                      </span>
+                    </div>
+                    <div class="props-drive-bar" aria-hidden="true">
+                      <span style={{ width: `${v().total ? Math.min(100, ((v().total - v().free) / v().total) * 100) : 0}%` }} />
+                    </div>
+                  </div>
+                )}
+              </Show>
+            </section>
             <Show when={single() && first()}>
               {(p) => (
-                <>
-                  <For each={DATES}>
-                    {([label, key]) => (
-                      <>
-                        <dt>{label}</dt>
-                        <dd>
-                          <DateTimeField
-                            class="props-date"
-                            label={`${label} date`}
-                            value={toLocalInput(times()[key] ?? p()[key])}
-                            onChange={(v) => {
-                              const ms = fromLocalInput(v);
-                              if (ms !== null) setTimes((t) => ({ ...t, [key]: ms }));
-                            }}
-                          />
-                        </dd>
-                      </>
-                    )}
-                  </For>
-                  <Show when={p().hardLinks > 1}>
-                    <dt>Hard links</dt>
-                    <dd>{p().hardLinks} names share this file's contents</dd>
-                  </Show>
-                  <Show when={p().streams.length > 0}>
-                    <dt>Extra streams</dt>
-                    <dd>
-                      <For each={p().streams}>
-                        {([name, size]) => (
-                          <div>
-                            {name} · {formatSize(size)}
-                            <Show when={STREAM_NOTES[name]}>
-                              <span class="muted"> ({STREAM_NOTES[name]})</span>
-                            </Show>
-                          </div>
-                        )}
-                      </For>
-                    </dd>
-                  </Show>
-                </>
+                <section class="props-card">
+                  <h3 class="props-card-title">Dates</h3>
+                  <dl class="props-grid props-dates">
+                    <For each={DATES}>
+                      {([label, key]) => (
+                        <>
+                          <dt>{label}</dt>
+                          <dd>
+                            <DateTimeField
+                              class="props-date"
+                              label={`${label} date`}
+                              value={toLocalInput(times()[key] ?? p()[key])}
+                              onChange={(v) => {
+                                const ms = fromLocalInput(v);
+                                if (ms !== null) setTimes((t) => ({ ...t, [key]: ms }));
+                              }}
+                            />
+                          </dd>
+                        </>
+                      )}
+                    </For>
+                  </dl>
+                </section>
               )}
             </Show>
-            <Show when={!single() && range()}>
-              <dt>Modified</dt>
-              <dd class="muted">{range()}</dd>
+            <section class="props-card">
+              <h3 class="props-card-title">Attributes{single() ? "" : " (all selected items)"}</h3>
+              <div class="props-attrs">
+                <For each={ATTRS}>
+                  {(a) => (
+                    <Checkbox
+                      class="props-check"
+                      checked={shownAttrs()[a.key]}
+                      indeterminate={mixed(a.key)}
+                      onChange={(checked) => setAttrs({ ...shownAttrs(), [a.key]: checked })}
+                    >
+                      {a.label}
+                    </Checkbox>
+                  )}
+                </For>
+              </div>
+            </section>
+            <Show when={single() && first() && !first()!.isDir}>
+              <Checksums path={props.paths[0]} />
             </Show>
-          </dl>
-          <fieldset class="props-attrs">
-            <legend>Attributes{single() ? "" : " (all selected items)"}</legend>
-            <For each={ATTRS}>
-              {(a) => (
-                <Checkbox
-                  class="props-check"
-                  checked={shownAttrs()[a.key]}
-                  indeterminate={mixed(a.key)}
-                  onChange={(checked) => setAttrs({ ...shownAttrs(), [a.key]: checked })}
-                >
-                  {a.label}
-                </Checkbox>
-              )}
-            </For>
-          </fieldset>
-          <Show when={single() && first() && !first()!.isDir}>
-            <Checksums path={props.paths[0]} />
           </Show>
         </Show>
         <div class="dialog-actions">
@@ -246,6 +304,50 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
           </Show>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The shell's Details list: only the groups and properties this item has. */
+function Details(props: { path: string }) {
+  const [groups] = createResource(() => props.path, (path) => fileDetails(path));
+  const copyAll = () => {
+    const text = (groups() ?? []).map((g) => [g.title, ...g.rows.map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join("\n")).join("\n\n");
+    void copyText(text, "Details");
+  };
+  return (
+    <div class="props-details">
+      <Show
+        when={!groups.loading}
+        fallback={<p class="muted">Reading…</p>}
+      >
+        <Show when={!groups.error} fallback={<p class="muted">Couldn't read the details: {errorText(groups.error)}</p>}>
+          <Show when={groups()?.length} fallback={<p class="muted">Windows has no details for this item.</p>}>
+            <For each={groups()}>
+              {(g) => (
+                <section class="props-card">
+                  <Show when={g.title}>
+                    <h3 class="props-card-title">{g.title}</h3>
+                  </Show>
+                  <dl class="props-grid">
+                    <For each={g.rows}>
+                      {([name, value]) => (
+                        <>
+                          <dt>{name}</dt>
+                          <dd class="props-value">{value}</dd>
+                        </>
+                      )}
+                    </For>
+                  </dl>
+                </section>
+              )}
+            </For>
+            <button class="link-btn small props-copy-all" onClick={copyAll}>
+              Copy all details
+            </button>
+          </Show>
+        </Show>
+      </Show>
     </div>
   );
 }
@@ -273,11 +375,10 @@ function Checksums(props: { path: string }) {
     if (have.length === 0) return "Calculate a checksum to compare";
     return have.includes(want) ? "Matches" : "Doesn't match";
   };
-  const copy = (v: string) => navigator.clipboard.writeText(v).then(() => ui.toast("Checksum copied"), () => ui.toast("Couldn't copy"));
   return (
-    <div class="props-sums">
+    <section class="props-card props-sums">
       <div class="props-sums-head">
-        <span>Checksums</span>
+        <h3 class="props-card-title">Checksums</h3>
         <span class="props-sum-buttons">
           <For each={CHECKSUMS}>
             {(c) => (
@@ -293,7 +394,7 @@ function Checksums(props: { path: string }) {
           <div class="props-sum">
             <span class="muted small">{c.label}</span>
             <code>{values()[c.kind]}</code>
-            <button class="link-btn small" onClick={() => void copy(values()[c.kind]!)}>
+            <button class="link-btn small" onClick={() => void copyText(values()[c.kind]!, "Checksum")}>
               Copy
             </button>
           </div>
@@ -306,6 +407,6 @@ function Checksums(props: { path: string }) {
           {(v) => <span classList={{ "props-match": v() === "Matches", "props-nomatch": v() === "Doesn't match", muted: v() !== "Matches" && v() !== "Doesn't match" }}>{v()}</span>}
         </Show>
       </label>
-    </div>
+    </section>
   );
 }

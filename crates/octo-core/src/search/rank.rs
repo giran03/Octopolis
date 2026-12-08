@@ -48,6 +48,11 @@ fn passes_content(
 }
 
 fn passes_filters(ix: &Index, q: &Query, i: usize) -> bool {
+    if let Some(set) = &q.within
+        && set.get(i / 64).is_none_or(|w| w & (1 << (i % 64)) == 0)
+    {
+        return false;
+    }
     if let Some(kind) = q.kind
         && ix.kinds[i] != kind
     {
@@ -221,6 +226,14 @@ mod tests {
         assert_eq!(r.hits.len(), 2);
         assert_eq!(r.matched, 5);
         assert!(r.truncated());
+    }
+
+    #[test]
+    fn within_keeps_only_a_subfolder() {
+        let ix = sample();
+        let mut query = q("main");
+        query.within = ix.find_dir("src").map(|d| std::sync::Arc::new(ix.subtree(d)));
+        assert_eq!(names(&ix, &run(&ix, &query, 10, &CancelToken::default())), ["main.rs"]);
     }
 
     #[test]

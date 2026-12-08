@@ -17,10 +17,11 @@ import { contextMenu, FileList, type ListHandle } from "./FileList";
 import { DrivesView } from "./DrivesView";
 import { MillerView } from "./Extras";
 import { BentoView, CellGrid, ContentView, ListView } from "./Views";
+import { SearchBox } from "./Finder";
 import { SortMenu } from "./SortMenu";
 import { ViewMenu } from "./ViewMenu";
 import { Treemap } from "./Treemap";
-import { IconBack, MaterialIcon, IconChevron, IconClose, IconForward, IconLayers, IconPlus, IconRefresh, IconSearch, IconUp } from "./Icons";
+import { IconBack, MaterialIcon, IconChevron, IconClose, IconForward, IconPlus, IconRefresh, IconUp } from "./Icons";
 import { keybindings } from "../state/keybindings";
 
 const TAB_MIME = "application/x-octopolis-tab";
@@ -437,58 +438,6 @@ function historyMenu(e: MouseEvent, tab: TabModel, dir: -1 | 1) {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
   ui.openMenu(r.left, r.bottom + 4, list.map((h) => ({ label: baseName(h.path) || h.path, run: () => tab.goBy(h.offset) })));
 }
-
-const SEARCH_DEBOUNCE_MS = 150;
-
-/** Filters this folder, or (scope "subfolders") searches the whole tree below it. */
-function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) => void }) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(timer));
-  const deep = () => props.tab.search() !== null;
-  const value = () => (deep() ? props.tab.search()!.query : props.tab.filter());
-  const onInput = (v: string) => {
-    if (!deep()) return props.tab.setFilter(v);
-    clearTimeout(timer);
-    timer = setTimeout(() => void props.tab.runSearch(v), SEARCH_DEBOUNCE_MS);
-  };
-  const toggleScope = () => {
-    if (deep()) props.tab.exitSearch();
-    else {
-      const q = props.tab.filter();
-      props.tab.setFilter("");
-      void props.tab.runSearch(q);
-    }
-  };
-  return (
-    <div class="search" classList={{ deep: deep(), invalid: !!props.tab.search()?.error }}>
-      <button
-        class="scope-btn"
-        title={deep() ? "Searching subfolders — click to filter this folder only" : "Filtering this folder — click to search subfolders" + keybindings.keyParen("search.tree")}
-        onClick={toggleScope}
-      >
-        {deep() ? <IconLayers size={14} /> : <IconSearch size={14} />}
-      </button>
-      <input
-        ref={props.ref}
-        placeholder={deep() ? "Search subfolders  ext: size: dm: re: content:" : "Filter"}
-        value={value()}
-        spellcheck={false}
-        onInput={(e) => onInput(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") {
-            if (deep()) props.tab.exitSearch();
-            else props.tab.setFilter("");
-            e.currentTarget.blur();
-          }
-          if (e.key === "Enter" || e.key === "ArrowDown") e.currentTarget.blur();
-        }}
-      />
-      <Show when={props.tab.search()?.error}>{(err) => <span class="search-error" role="alert">{err()}</span>}</Show>
-    </div>
-  );
-}
-
 
 function PathBar(props: { tab: TabModel; editing: boolean; setEditing: (v: boolean) => void }) {
   let input: HTMLInputElement | undefined;

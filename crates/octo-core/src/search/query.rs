@@ -42,6 +42,8 @@ pub struct Query {
     /// paths that have it (tags live outside the index).
     pub tag: Option<String>,
     pub tagged: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    /// Only entries in this set (bits by entry, from `Index::subtree`): a subfolder searched with its parent's index.
+    pub within: Option<std::sync::Arc<Vec<u64>>>,
 }
 
 impl Query {

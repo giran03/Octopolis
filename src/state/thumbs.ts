@@ -2,6 +2,7 @@
 import { createEffect, onCleanup } from "solid-js";
 import { categoryOf } from "../lib/format";
 import { thumbnail } from "../lib/ipc";
+import { Cancelled, enqueue, Priority } from "../lib/thumbQueue";
 import { baseOf, cloudState, isDir } from "../lib/listing";
 import { settings } from "./settings";
 import { workspace } from "./workspace";
@@ -54,7 +55,7 @@ function storeThumb(key: string, url: string | null, bytes = 0) {
 }
 
 /** Loads and caches a thumbnail, deduplicating concurrent requests for the same key. */
-export function loadCachedThumb(path: string, modified: number, size = VIDEO_THUMB_PX): Promise<string | null> {
+export function loadCachedThumb(path: string, modified: number, size = VIDEO_THUMB_PX, priority: Priority = Priority.Thumb): Promise<string | null> {
   const key = thumbCacheKey(path, modified, size);
   const hit = peekThumb(key);
   if (hit !== undefined) return Promise.resolve(hit);
@@ -62,15 +63,16 @@ export function loadCachedThumb(path: string, modified: number, size = VIDEO_THU
   const existing = pending.get(key);
   if (existing) return existing;
 
-  const job = thumbnail(path, size, false)
-    .then(
+  const job = enqueue(() => thumbnail(path, size, false), priority)
+    .promise.then(
       (buf) => {
         const url = URL.createObjectURL(new Blob([buf], { type: "image/png" }));
         storeThumb(key, url, buf.byteLength);
         return url;
       },
-      () => {
-        storeThumb(key, null);
+      (e) => {
+        // Remember a file that has no thumbnail, but not one that was merely skipped or met a busy shell.
+        if (!(e instanceof Cancelled) && !/busy/i.test(String(e))) storeThumb(key, null);
         return null;
       },
     )
@@ -125,7 +127,7 @@ export function startVideoThumbPrefetch(): () => void {
       if (mine !== gen || document.hidden || !settings.showThumbnails()) return;
       const key = thumbCacheKey(item.path, item.modified, VIDEO_THUMB_PX);
       if (peekThumb(key) !== undefined) continue;
-      await loadCachedThumb(item.path, item.modified, VIDEO_THUMB_PX);
+      await loadCachedThumb(item.path, item.modified, VIDEO_THUMB_PX, Priority.Prefetch);
       if (mine !== gen) return;
       await pause(YIELD_MS);
     }

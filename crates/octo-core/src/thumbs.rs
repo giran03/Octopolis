@@ -44,6 +44,8 @@ pub fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> std::io::Result<Vec<
         let mut enc = png::Encoder::new(&mut out, width, height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
+        // Thumbnails only cross to the page and are decoded at once: speed beats a smaller file here.
+        enc.set_compression(png::Compression::Fast);
         let mut w = enc.write_header().map_err(std::io::Error::other)?;
         w.write_image_data(rgba).map_err(std::io::Error::other)?;
     }
@@ -79,6 +81,8 @@ pub fn bgra_to_png(bgra: &[u8], width: u32, height: u32) -> std::io::Result<Vec<
         let mut enc = png::Encoder::new(&mut out, width, height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
+        // Thumbnails only cross to the page and are decoded at once: speed beats a smaller file here.
+        enc.set_compression(png::Compression::Fast);
         let mut w = enc.write_header().map_err(std::io::Error::other)?;
         w.write_image_data(&rgba).map_err(std::io::Error::other)?;
     }
@@ -313,7 +317,7 @@ mod imp {
         let mut info = BITMAP::default();
         // SAFETY: `bitmap` is a valid HBITMAP.
         unsafe { GetObjectW(HGDIOBJ(bitmap.0.0), size_of::<BITMAP>() as i32, Some((&mut info as *mut BITMAP).cast())) };
-        bgra_to_png(&pixels, info.bmWidth as u32, info.bmHeight.abs() as u32).map_err(|e| Error::io(path, e))
+        bgra_to_png(&pixels, info.bmWidth as u32, info.bmHeight.unsigned_abs()).map_err(|e| Error::io(path, e))
     }
 }
 

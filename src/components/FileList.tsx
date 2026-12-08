@@ -6,7 +6,7 @@ import { formatDate, formatSize, typeLabel, withoutExtension } from "../lib/form
 import { ATTR_REPARSE, baseOf, cloudState, dirOf, isDir, isHidden } from "../lib/listing";
 import { allColumnsInOrder, attributeLetters, clampWidth, columnDef, DEFAULT_COLUMNS, gridTemplate, moveColumn, OPTIONAL_COLUMNS, stepColumn, toggleColumn, visibleColumns, type ColumnKey } from "../lib/columns";
 import { baseName, extensionOf, parentPath, sameVolume, samePath } from "../lib/paths";
-import { rowsInBand, selectAt } from "../lib/selection";
+import { keepsSelectionOnPress, rowsInBand, selectAt } from "../lib/selection";
 import { createMarquee } from "./marquee";
 import { createDirTags, TagMarks } from "./Tags";
 import type { SortKey } from "../lib/sort";
@@ -18,7 +18,7 @@ import { settings } from "../state/settings";
 import { sidebar } from "../state/sidebar";
 import { isPinned } from "../lib/sidebar";
 import { iconFor } from "../state/icons";
-import { cancelSpring, carriesPaths, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
+import { cancelPendingPress, cancelSpring, carriesPaths, clickOnRelease, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
 import { readDrop } from "../lib/webdrop";
 import { fileIconSpec } from "../lib/fileicons";
 import { RenameInput } from "./RenameInput";
@@ -304,6 +304,7 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
 
   // ----- drag and drop -----
   const dragStart = (e: DragEvent, pos: number) => {
+    cancelPendingPress();
     const t = tab();
     if (!t.selection().has(view()[pos])) {
       t.setSelection(new Set([view()[pos]]));
@@ -485,15 +486,19 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
                         e.preventDefault();
                         return A.openEntryInTab(tab(), entry(), !e.shiftKey);
                       }
+                      // Dragging from the name moves files; from anywhere else it draws a selection box.
+                      const onName = (e.target as HTMLElement).closest(".cell.name, input");
                       {
                         const onNameText = !!(e.target as HTMLElement).closest(".cell.name .label");
                         const slow = e.button === 0 && onNameText && !e.ctrlKey && !e.shiftKey && tab().selection().size === 1 && tab().selection().has(entry());
-                        clickRow(e, pos());
+                        // Pressing the name of a selected item keeps the whole selection, so it can all be dragged.
+                        if (e.button === 0 && onName && keepsSelectionOnPress(tab().selection(), entry(), { ctrl: e.ctrlKey, shift: e.shiftKey })) {
+                          const [p, ent] = [pos(), entry()];
+                          clickOnRelease(() => view()[p] === ent && clickRow(e, p));
+                        } else clickRow(e, pos());
                         if (slow) A.slowClickRename(tab(), entry());
                         else A.cancelSlowRename();
                       }
-                      // Dragging from the name moves files; from anywhere else it draws a selection box.
-                      const onName = (e.target as HTMLElement).closest(".cell.name, input");
                       if (e.button === 0 && !onName && !e.shiftKey) {
                         e.preventDefault();
                         marquee.start(e);

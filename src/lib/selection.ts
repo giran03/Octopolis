@@ -11,6 +11,15 @@ export interface SelectResult {
   readonly anchor: number;
 }
 
+/**
+ * Whether pressing an item that is already selected should leave the selection as it is until the button
+ * comes up, as in Explorer: the press may start a drag of everything selected. Only a click (no drag) then
+ * narrows the selection to that item, or with Ctrl unselects it.
+ */
+export function keepsSelectionOnPress(current: ReadonlySet<number>, entry: number, mods: Mods): boolean {
+  return !mods.shift && current.has(entry) && (mods.ctrl || current.size > 1);
+}
+
 /** Applies a click (or keyboard move) at view position `pos`. */
 export function selectAt(view: Uint32Array, current: ReadonlySet<number>, anchor: number, pos: number, mods: Mods): SelectResult {
   if (pos < 0 || pos >= view.length) return { selection: current, anchor };

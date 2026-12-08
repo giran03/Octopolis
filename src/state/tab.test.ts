@@ -168,3 +168,52 @@ describe("tab refresh", () => {
     expect(tab.commits()?.["readme.md"]?.author).toBe("Ada");
   });
 });
+
+describe("auto view", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const files = (n: number, ext: string, prefix = "f") => Array.from({ length: n }, (_, i) => `${prefix}${i}.${ext}`);
+
+  it("opens a folder the way Auto first chose, even after its contents change", async () => {
+    settings.set({ autoView: true });
+    dirs.set("C:\auto\notes", files(8, "txt"));
+    dirs.set("C:\auto\pics", files(20, "jpg"));
+    const tab = createTab("C:\\auto");
+    await tab.navigate("C:\auto\notes");
+    await settle();
+    expect(tab.viewMode()).toBe("details");
+
+    // Pictures arrive; on the next visit the folder still opens as details.
+    dirs.set("C:\auto\notes", [...files(8, "txt"), ...files(40, "png", "p")]);
+    await tab.navigate("C:\auto\pics");
+    await settle();
+    expect(tab.viewMode()).toBe("bento");
+    await tab.navigate("C:\auto\notes");
+    await settle();
+    expect(tab.viewMode()).toBe("details");
+    expect(tab.viewIsAuto()).toBe(true);
+
+    // And the picture folder comes back as Auto chose it, with its reason, even once it holds text files.
+    dirs.set("C:\auto\pics", files(30, "txt"));
+    await tab.navigate("C:\auto\pics");
+    expect(tab.viewMode()).toBe("bento");
+    expect(tab.autoNote()).toMatch(/pictures/);
+  });
+
+  it("keeps a view picked while Auto was still looking", async () => {
+    settings.set({ autoView: true });
+    dirs.set("C:\auto\early", files(20, "jpg"));
+    const tab = createTab("C:\\auto");
+    holdNextLoad = true;
+    const loading = tab.navigate("C:\auto\early");
+    await settle();
+    tab.setViewMode("list");
+    gates.shift()?.();
+    await loading;
+    await settle();
+    expect(tab.viewMode()).toBe("list");
+    await tab.navigate("C:\auto\notes2");
+    await tab.navigate("C:\auto\early");
+    expect(tab.viewMode()).toBe("list");
+    expect(tab.viewIsAuto()).toBe(false);
+  });
+});

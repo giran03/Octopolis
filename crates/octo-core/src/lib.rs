@@ -31,6 +31,7 @@ pub mod process;
 pub mod props;
 pub mod search;
 pub mod shell;
+pub mod shell_props;
 pub mod shell_windows;
 pub mod size_index;
 pub mod sizes;

@@ -108,14 +108,17 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
     const [viewIsAuto, setViewIsAuto] = createSignal(false);
     /** Why Auto chose the view it did, for the View menu. */
     const [autoNote, setAutoNote] = createSignal<string | null>(null);
-    /** A new folder is being opened and Auto still has to look at what is in it. */
+    /** A folder Auto has not seen before is being opened, and Auto still has to look at what is in it. */
     let autoPending = false;
     /** Items of the same kind, date, size or first letter sit together under a label. */
     const [groupBy, setGroupByRaw] = createSignal<GroupKey>("none");
     /** Remembers this folder's view and sort, so it opens the same way next time. */
     const rememberFolderView = () => {
-      if (ephemeral || search() || archive()) return;
-      folderViews = rememberView(folderViews, path(), { mode: viewMode(), size: iconSize(), ...(viewIsAuto() ? {} : { manual: true }), sort: sort(), ...(groupBy() !== "none" ? { group: groupBy() } : {}) });
+      // Until Auto has chosen, the view on screen is still the last folder's; Auto remembers this one once it has.
+      if (ephemeral || search() || archive() || autoPending) return;
+      const note = autoNote();
+      const how = viewIsAuto() ? (note ? { note } : {}) : { manual: true };
+      folderViews = rememberView(folderViews, path(), { mode: viewMode(), size: iconSize(), ...how, sort: sort(), ...(groupBy() !== "none" ? { group: groupBy() } : {}) });
       saveJson(FOLDER_VIEWS_KEY, folderViews);
     };
 
@@ -244,15 +247,15 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
           setStaleSizes(new Set<string>());
           setSizesLive(false);
           setTreemap(false);
-          // A folder opens the way it was last shown; others keep the tab's current view.
+          // A folder opens the way it was last shown: the user's own pick, or what Auto chose for it the first time.
+          // Only a folder never seen before has its contents looked at (once listed); others keep the tab's current view meanwhile.
           const remembered = viewFor(folderViews, dir);
-          // With Auto on, a folder keeps a view only if the user gave it one; otherwise its contents decide, once listed.
-          const byHand = remembered && (remembered.manual || !settings.autoView());
-          autoPending = !byHand && settings.autoView();
-          setViewIsAuto(autoPending);
-          if (!autoPending) setAutoNote(null);
+          const auto = settings.autoView();
+          autoPending = auto && !remembered;
+          setViewIsAuto(auto && !remembered?.manual);
+          setAutoNote(auto && remembered && !remembered.manual ? (remembered.note ?? null) : null);
           if (remembered) {
-            if (byHand) setViewMode(remembered.mode);
+            setViewMode(remembered.mode);
             if (remembered.size) setIconSize(remembered.size);
             setGroupByRaw(remembered.group ?? "none");
             setSort(remembered.sort);
@@ -304,10 +307,7 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
             void folderSizes(id, "", () => undefined).catch(() => undefined);
           }
           if (!sameDir) setCommits(null);
-          if (autoPending) {
-            autoPending = false;
-            void applyAuto();
-          }
+          if (autoPending) void applyAuto();
           if (explicit?.length) selectNames(explicit, listing());
           else restoreByName(names, focusName);
         });
@@ -333,12 +333,17 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
       const stats = folderStats(l.names, l.kinds, l.count);
       // A repository, or any folder inside one, is shown as details: one quick question to the disk.
       const inside = stats.repo || (await insideRepository(dir).catch(() => false));
-      if (!viewIsAuto() || !samePath(listing().path, dir)) return;
+      if (!samePath(listing().path, dir)) return; // moved on; that folder's own load decides
+      autoPending = false;
+      if (!viewIsAuto()) return; // the user picked a view meanwhile (and it was remembered)
       const choice = chooseView(inside ? { ...stats, repo: true } : stats);
+      // An empty folder gives nothing to go by: it is looked at again next time.
       if (!choice) return;
       setViewMode(choice.mode);
       if (choice.size) setIconSize(choice.size);
       setAutoNote(`${VIEW_LABELS[choice.mode]}: ${choice.reason}`);
+      // Remembered, so the folder opens this way on every later visit, even if what it holds changes.
+      rememberFolderView();
     }
 
     function selectedNames(): string[] {
@@ -561,7 +566,8 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
       commits,
       viewMode,
       setViewMode: (mode: ViewMode) => {
-        // A view picked by hand stays for this folder.
+        // A view picked by hand stays for this folder (and Auto, if it was still deciding, leaves it alone).
+        autoPending = false;
         setViewIsAuto(false);
         setViewMode(mode);
         rememberFolderView();
@@ -572,11 +578,12 @@ export function createTab(initialPath: string, options?: { ephemeral?: boolean }
       /** Hands this folder's view back to Auto. */
       useAutoView: () => {
         setViewIsAuto(true);
-        void applyAuto().then(rememberFolderView);
+        void applyAuto();
       },
       iconSize,
       /** Switches view and, for the icon view, its picture size, in one step (what the zoom slider does). */
       setView: (mode: ViewMode, size?: number) => {
+        autoPending = false;
         setViewIsAuto(false);
         if (size !== undefined) setIconSize(clampIcon(size));
         setViewMode(mode);
