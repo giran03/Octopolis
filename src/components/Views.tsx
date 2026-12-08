@@ -10,6 +10,8 @@ import { BENTO_GAP, bentoRowHeight, CONTENT_ROW, iconCell, LIST_COLUMN_W, thumbB
 import { mediaTagLabel, mediaTagVar } from "../lib/themes";
 import { readDrop } from "../lib/webdrop";
 import { cancelPendingPress, cancelSpring, carriesPaths, clickOnRelease, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
+import { startTabGhost } from "../state/dragGhost";
+import { arrivals } from "../state/arrivals";
 import { ops } from "../state/ops";
 import { settings } from "../state/settings";
 import type { TabModel } from "../state/tab";
@@ -48,6 +50,7 @@ function itemDragStart(e: DragEvent, tab: TabModel, pos: number) {
   dragState.allDirs = !tab.archive() && picked.every((i) => isDir(l, i));
   e.dataTransfer!.setData(DRAG_MIME, JSON.stringify(paths));
   e.dataTransfer!.effectAllowed = "copyMove";
+  startTabGhost(e, tab, view[pos]);
   if (!tab.archive()) {
     e.preventDefault();
     void A.dragOut(paths);
@@ -132,6 +135,8 @@ function useEntries(props: Omit<ViewProps, "onReady">) {
 
   /** Event handlers for the element showing the item at `pos()`. */
   const handlers = (pos: () => number) => ({
+    // Marks a real file item, which file flights start from (unlike a parent folder in a column).
+    "data-item": "",
     get draggable() {
       return !isRenaming(pos());
     },
@@ -183,7 +188,10 @@ function useEntries(props: Omit<ViewProps, "onReady">) {
     const dest = dir ? tab().pathOf(e) : null;
     const cut = e !== undefined && ops.isCut(tab().pathOf(e));
     const hidden = e !== undefined && isHidden(l, e);
+    const path = e !== undefined ? tab().pathOf(e) : null;
     return {
+      arriving: path !== null && arrivals.arrivalOf(path) !== null,
+      leaving: path !== null && arrivals.isLeaving(path),
       selected: e !== undefined && tab().selection().has(e),
       focused: props.active && tab().focus() === pos,
       dim: hidden || cut,

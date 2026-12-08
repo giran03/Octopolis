@@ -10,11 +10,12 @@ use tauri::WebviewWindow;
 /// Starts a native drag of `paths` from the window and returns when it ends: true if the items were dropped
 /// somewhere, false if the drag was cancelled. The mouse button must still be down when this is called.
 #[tauri::command]
-pub async fn start_native_drag(window: WebviewWindow, paths: Vec<PathBuf>) -> Result<bool, String> {
+pub async fn start_native_drag(window: WebviewWindow, paths: Vec<PathBuf>, with_image: Option<bool>) -> Result<bool, String> {
     let (paths, image) = crate::off_main(move || {
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
         // The picture under the cursor: the first item's thumbnail or icon (none is fine too).
-        let image = paths.first().and_then(|p| octo_core::thumbs::thumbnail_png(p, 96, false).ok()).unwrap_or_default();
+        // Left out when the app draws its own drag preview, so it doesn't show twice.
+        let image = paths.first().filter(|_| with_image.unwrap_or(true)).and_then(|p| octo_core::thumbs::thumbnail_png(p, 96, false).ok()).unwrap_or_default();
         Ok((paths, image))
     })
     .await?;

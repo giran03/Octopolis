@@ -19,6 +19,8 @@ import { sidebar } from "../state/sidebar";
 import { isPinned } from "../lib/sidebar";
 import { iconFor } from "../state/icons";
 import { cancelPendingPress, cancelSpring, carriesPaths, clickOnRelease, DRAG_MIME, dragRaw, dragState, isExternalDrag, onDragReset, springLoad, springTarget } from "../state/drag";
+import { startTabGhost } from "../state/dragGhost";
+import { arrivals } from "../state/arrivals";
 import { readDrop } from "../lib/webdrop";
 import { fileIconSpec } from "../lib/fileicons";
 import { RenameInput } from "./RenameInput";
@@ -318,6 +320,7 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
     dragState.allDirs = !t.archive() && [...t.selection()].every((i) => isDir(t.listing(), i));
     e.dataTransfer!.setData(DRAG_MIME, JSON.stringify(dragging));
     e.dataTransfer!.effectAllowed = "copyMove";
+    startTabGhost(e, t, view()[pos]);
     // Real files can leave the app: hand the drag to Windows, so Explorer, browsers and chat apps get the files.
     if (!draggingArchive) {
       e.preventDefault();
@@ -466,12 +469,15 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
                   <div
                     class="row"
                     role="row"
+                    data-item
                     id={rowId(pos())}
                     aria-rowindex={pos() + 2}
                     aria-selected={tab().selection().has(entry())}
                     draggable={tab().renaming() !== entry()}
-                    style={{ transform: `translateY(${pos() * rowHeight()}px)` }}
+                    style={{ transform: `translateY(${pos() * rowHeight()}px)`, "--arrive-i": arrivals.arrivalOf(tab().pathOf(entry())) ?? 0 }}
                     classList={{
+                      arriving: arrivals.arrivalOf(tab().pathOf(entry())) !== null,
+                      leaving: arrivals.isLeaving(tab().pathOf(entry())),
                       selected: tab().selection().has(entry()),
                       focused: props.active && tab().focus() === pos(),
                       dim: isHidden(l(), entry()) || ops.isCut(tab().pathOf(entry())),

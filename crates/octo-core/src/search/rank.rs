@@ -10,6 +10,22 @@ use super::query::Query;
 use crate::entry::EntryKind;
 use crate::ops::CancelToken;
 
+thread_local! {
+    /// One matcher (and its text buffer) per worker thread, kept between searches. Making one per chunk of
+    /// work allocates a large scratch matrix thousands of times a search, which after a big folder walk
+    /// has fragmented the heap made searches about 14x slower (C: took 290 ms instead of 20).
+    static MATCHER: std::cell::RefCell<Option<(Matcher, Vec<char>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Scores `hay` against `pattern` with this thread's matcher.
+fn score(pattern: &Pattern, hay: &str) -> Option<u32> {
+    MATCHER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let (matcher, buf) = slot.get_or_insert_with(|| (Matcher::new(Config::DEFAULT.match_paths()), Vec::new()));
+        pattern.score(Utf32Str::new(hay, buf), matcher)
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit {
     pub index: u32,
@@ -125,8 +141,8 @@ pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchR
     let mut hits: Vec<Hit> = (0..ix.len())
         .into_par_iter()
         .map_init(
-            || (Matcher::new(Config::DEFAULT.match_paths()), Vec::new(), super::content::Scratch::default()),
-            |(matcher, buf, scratch), i| {
+            super::content::Scratch::default,
+            |scratch, i| {
                 if cancel.is_cancelled() || !passes_filters(ix, q, i) {
                     return None;
                 }
@@ -137,7 +153,7 @@ pub fn run(ix: &Index, q: &Query, limit: usize, cancel: &CancelToken) -> SearchR
                 } else {
                     &ix.names[i]
                 };
-                let score = pattern.score(Utf32Str::new(hay, buf), matcher)?;
+                let score = score(&pattern, hay)?;
                 // Only names that match are worth opening to look inside.
                 if let Some(n) = &needle
                     && !passes_content(ix, i, n, scratch, cancel)

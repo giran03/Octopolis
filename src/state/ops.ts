@@ -7,6 +7,8 @@ import { baseName, parentPath, samePath } from "../lib/paths";
 import { EMPTY_STACKS, popRedo, popUndo, pushAction, redoStep, undoStep, type Pair, type Step, type UndoAction } from "../lib/undo";
 import { formatKeys } from "../lib/keymap";
 import { finishNotice } from "../lib/notify";
+import { incomingTo, type Incoming } from "../lib/incoming";
+import { arrivals } from "./arrivals";
 import { folderIcons } from "./folderIcons";
 import { keybindings } from "./keybindings";
 import { settings } from "./settings";
@@ -189,6 +191,14 @@ export const ops = createRoot(() => {
         dest = request.dest;
         dirs = [request.dest, ...request.sources.map(parentPath)];
     }
+    // The files settle into their new folder; anything a move left behind looks normal again.
+    if (request.kind === "relocate") {
+      arrivals.arrive(request.pairs.filter(([a, b]) => !samePath(parentPath(a) ?? a, parentPath(b) ?? b)).map(([, b]) => b));
+      arrivals.settle(request.pairs.map(([a]) => a));
+    } else if (request.kind !== "delete") {
+      arrivals.arrive(created);
+      if ("sources" in request) arrivals.settle(request.sources);
+    }
     for (const tab of workspace.allTabs()) {
       if (!dirs.some((d) => d && samePath(d, tab.path()))) continue;
       if (dest && samePath(dest, tab.path()) && created.length && !tab.search()) void tab.navigate(tab.path(), created.map(baseName));
@@ -266,6 +276,7 @@ export const ops = createRoot(() => {
 
   async function transfer(kind: "copy" | "move", sources: readonly string[], dest: string): Promise<boolean> {
     if (kind === "move" && !(await confirmFolderMove(sources, dest))) return false;
+    if (kind === "move") arrivals.leave(sources);
     const verb = kind === "move" ? "Moving" : "Copying";
     let conflicts: NameConflict[] = [];
     try {
@@ -410,6 +421,7 @@ export const ops = createRoot(() => {
           await ipc.batchRename(pairs.map(([a, b]) => [a, baseName(b)]));
           return refreshDirs(pairs.map(([a]) => parentPath(a)));
         }
+        arrivals.leave(pairs.map(([a]) => a));
         return assertClean(await run({ kind: "relocate", pairs }, "Moving items back", false));
       }
       case "recycle":
@@ -447,8 +459,19 @@ export const ops = createRoot(() => {
     }
   }
 
+  /** Combined progress of unfinished copies and moves into `folder`, for a ring on the pane showing it. */
+  const incoming = (folder: string): Incoming | null =>
+    incomingTo(
+      folder,
+      list().map((o) => {
+        const r = requests.get(o.key);
+        return { ...o, dest: r && "dest" in r ? r.dest : null };
+      }),
+    );
+
   return {
     list,
+    incoming,
     activity,
     clearActivity: () => setActivity([]),
     clip,

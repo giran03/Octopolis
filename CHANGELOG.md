@@ -8,14 +8,33 @@
 
 - **Details page in Properties**: Properties has a General / Details switch. Details lists what Windows knows about the item, grouped as in Explorer and only what that file has: dimensions and resolution for pictures, length and bit rate for music and video, authors for documents, plus owner and computer. "Copy all details" copies the list. The General page is regrouped into cards, with a copy button for the path and a bar showing how full the drive is.
 
+- **Animated drag preview**: Dragged files follow the pointer as springy thumbnails that trail, tilt with the motion and settle, with a count badge when there are several. At most three thumbnails are shown however many files you drag. The animation only runs while the cards move. It follows the Animations setting (Reduced keeps the cards still), and Settings > Appearance > Animated drag preview turns it off to bring back Windows' own drag picture.
+
+- **Files fly to where they go**: Dropped files fly from the drag preview into what they were dropped on (the shelf, the Recycle Bin, a quick action, a folder, a tab) and it gives a small bump. Add to shelf, Delete and copy or move to the other pane fly the selected files into the shelf, the Recycle Bin or the other pane, and a permanent delete shrinks them away where they are. The shelf, the Recycle Bin and the footer actions take files in from straight above. Files sent to the other split pane, by dragging or with a command, drop into it from above the same way. When files are moved or copied between split panes (by dragging, a command, paste or undo), the files being moved fade back until they leave, and the new ones settle into the other list with a short glow. At most eight files fly at once, the movement runs on the compositor, and Settings > Appearance > Transfer animations turns it off.
+
+- **Finder filter chips, preview and folder history**: Chips above the finder's results (Files, Folders, Today, This week, Pictures, Documents, Videos, Over 100 MB) add or remove a filter with one click. The highlighted file or folder is previewed beside the list with its picture, folder, size and date when the window is wide enough. Recent searches made in the current folder come first.
+
+- **Edit details in Properties**: On the Details page, values such as title, subject, tags, comments, authors, copyright, category, artist, album, genre and year can be edited in place (click, then Enter to save or Esc to cancel), and the rating is set with stars. Details also work for several selected items (up to 50), showing the values they share.
+
+- **Drop effect on the drag preview**: The drag preview shows whether a drop will copy, move, link or is not allowed where the pointer is.
+
+- **Incoming files on a pane**: A folder that files are being copied or moved into shows a progress ring in its pane until the transfer finishes.
+
 ### Fixed
 
 - **Dragging several files at once**: Pressing a file that is part of a selection no longer narrows the selection to that one file, so dragging it now carries every selected item (to another folder, Explorer, a browser or a chat app). A plain click without dragging still selects just that file, as in File Explorer.
+- **Rejected drops no longer fly**: Dropping files where they cannot go no longer animates them into the target; the preview just fades away.
+- **Fly animations use the active pane**: With split panes, Add to shelf, Delete and send to the other pane now animate the files selected in the active pane, not the other one.
+- **Drag preview stays while dragging over the window's edges**: The preview no longer disappears when the pointer passes over the edge of a list or a panel; it hides only when the drag leaves the window.
+- **Details on cloud and network files**: Details for OneDrive files that are not downloaded and for network shares only read what is already known, so opening them no longer downloads the file or stalls, and a slow read gives up after 10 seconds.
 - **Automatic view remembers each folder**: With Automatic view on, a folder now opens in the view Auto first chose for it (or the one you last picked) on every later visit, instead of being judged again and sometimes switching away from Details. Choose Auto in the View menu to have it look at the folder afresh.
 
 ### Changed
 
 - **Faster thumbnails while scrolling**: Thumbnails and icons now load what is on screen first, skip pictures you have already scrolled past, and are produced faster, so large picture and video folders fill in sooner.
+- **Faster searches after browsing big folders**: Searching a whole drive is much faster (on one test, from 227 ms to 15 ms per search) after the app has listed very large folders.
+- **Indexes kept between sessions**: Large search indexes are saved to disk, so after a restart the finder and All Drives answer at once from the saved index while it is refreshed in the background.
+- **Quieter index updates**: Changes in temporary, cache, log, `node_modules`, `.git` and Windows system folders no longer make the search index update.
 
 ## [0.1.6] - 2026-12-02
 

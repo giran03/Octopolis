@@ -270,6 +270,7 @@ pub async fn quick_search(app: tauri::AppHandle, finder_id: String, root: PathBu
         q.tagged = Some(std::sync::Arc::new(crate::tools_cmd::with_tags(&app, |t| (t.keys_with_tag(&tag), false))?));
     }
     let limit = limit.min(QUICK_LIMIT);
+    remember_index_dir(&app);
     let key = format!("finder:{finder_id}");
     let cancel = CancelToken::default();
     {
@@ -303,7 +304,9 @@ pub async fn quick_search(app: tauri::AppHandle, finder_id: String, root: PathBu
             } else {
                 let ix = &built.index;
                 let hits = result.hits.iter().map(|h| quick_hit(ix, h)).collect();
-                Ok(QuickResult { hits, matched: result.matched, indexed: ix.len(), index_ms, elapsed_ms: started.elapsed().as_secs_f64() * 1000.0 })
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                note_slow("folder", ix.len(), 1, elapsed_ms);
+                Ok(QuickResult { hits, matched: result.matched, indexed: ix.len(), index_ms, elapsed_ms })
             }
         };
         if let Ok(mut running) = app.state::<SearchState>().running.lock()
@@ -388,6 +391,10 @@ fn slot_for(app: &tauri::AppHandle, root: &Path) -> Result<Arc<Slot>, String> {
 fn finder_index(slot: &Arc<Slot>, root: &Path, rebuild_after: Duration) -> Result<(Arc<Built>, Option<f64>), String> {
     let current = slot.current.lock().ok().and_then(|c| c.clone());
     let Some(b) = current else {
+        if let Some(saved) = load_saved(slot, root) {
+            build_in_background(slot, root, None);
+            return Ok((saved, None));
+        }
         return ensure_index(slot, root, false, &|_| {});
     };
     if slot.stale.load(Ordering::Relaxed) && b.built_at.elapsed() > rebuild_after {
@@ -451,6 +458,7 @@ pub async fn quick_search_drives(app: tauri::AppHandle, finder_id: String, query
         q.tagged = Some(std::sync::Arc::new(crate::tools_cmd::with_tags(&app, |t| (t.keys_with_tag(&tag), false))?));
     }
     let limit = limit.min(QUICK_LIMIT);
+    remember_index_dir(&app);
     let key = format!("finder:{finder_id}");
     let cancel = CancelToken::default();
     {
@@ -478,6 +486,12 @@ pub async fn quick_search_drives(app: tauri::AppHandle, finder_id: String, query
             let label = root.to_string_lossy().into_owned();
             let slot = slot_for(&app, root)?;
             let current = slot.current.lock().ok().and_then(|c| c.clone());
+            // After a restart, a drive's saved index answers at once while a fresh one is built.
+            let current = current.or_else(|| {
+                let saved = load_saved(&slot, root)?;
+                build_in_background(&slot, root, Some((app.clone(), keep.clone())));
+                Some(saved)
+            });
             let Some(built) = current else {
                 build_in_background(&slot, root, Some((app.clone(), keep.clone())));
                 pending.push(label);
@@ -499,7 +513,9 @@ pub async fn quick_search_drives(app: tauri::AppHandle, finder_id: String, query
             hits.sort_by_key(|h| std::cmp::Reverse(h.0));
             hits.truncate(limit);
             let hits = hits.iter().map(|(_, b, h)| quick_hit(&b.index, h)).collect();
-            Ok(DrivesResult { hits, matched, indexed, searched, pending, elapsed_ms: started.elapsed().as_secs_f64() * 1000.0 })
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            note_slow("all drives", indexed, searched.len().max(1), elapsed_ms);
+            Ok(DrivesResult { hits, matched, indexed, searched, pending, elapsed_ms })
         };
         if let Ok(mut running) = app.state::<SearchState>().running.lock()
             && running.get(&key).is_some_and(|t| t.is_cancelled() == cancel.is_cancelled())
@@ -552,6 +568,7 @@ fn ensure_index(
     let (index, mode) = result.map_err(|e| e.to_string())?;
     let fresh = Arc::new(Built { index, mode, built_at: Instant::now(), dirs: Mutex::new(HashMap::new()), subtrees: Mutex::new(HashMap::new()) });
     *built = Some(fresh.clone());
+    save_in_background(&fresh);
     if let Ok(mut cur) = slot.current.lock() {
         *cur = Some(fresh.clone());
     }
@@ -564,8 +581,12 @@ fn start_watcher(slot: &Slot, root: &Path) {
         return;
     }
     let stale = slot.stale.clone();
+    let base = root.to_path_buf();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if res.is_ok_and(|e| !e.kind.is_access()) {
+        let Ok(e) = res else { return };
+        // Changes only in folders that churn all the time (temp files, caches, Windows' own) don't make the
+        // index stale; otherwise a whole drive would be rebuilt every few minutes for nothing.
+        if !e.kind.is_access() && !e.paths.iter().all(|p| p.strip_prefix(&base).is_ok_and(|rel| is_churn(&rel.to_string_lossy()))) {
             stale.store(true, Ordering::Relaxed);
         }
     });
@@ -573,6 +594,112 @@ fn start_watcher(slot: &Slot, root: &Path) {
         && w.watch(root, RecursiveMode::Recursive).is_ok()
     {
         *guard = Some(w);
+    }
+}
+
+/// Where big indexes are saved between runs (the app's cache folder), once a search has told us.
+static INDEX_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Indexes smaller than this rebuild in a moment, so they aren't worth a file.
+const SAVE_MIN_ITEMS: usize = 100_000;
+/// Saved indexes kept at most; the least recently written go first.
+const MAX_SAVED: usize = 16;
+
+fn remember_index_dir(app: &tauri::AppHandle) {
+    if INDEX_DIR.get().is_none()
+        && let Ok(dir) = app.path().app_cache_dir()
+    {
+        let _ = INDEX_DIR.set(dir.join("search-index"));
+    }
+}
+
+/// Saves a freshly built big index on its own thread, then trims old saved ones.
+fn save_in_background(built: &Arc<Built>) {
+    let Some(dir) = INDEX_DIR.get().cloned() else { return };
+    if built.index.len() < SAVE_MIN_ITEMS {
+        return;
+    }
+    let built = built.clone();
+    std::thread::spawn(move || {
+        let path = search::store::file_for(&dir, &built.index.root);
+        if let Err(e) = search::store::save_to(&built.index, built.mode, &path) {
+            crate::diag::write("warn", &format!("couldn't save a search index: {e}"));
+            return;
+        }
+        let mut saved: Vec<_> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "octoix"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        saved.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, old) in saved.into_iter().skip(MAX_SAVED) {
+            let _ = std::fs::remove_file(old);
+        }
+    });
+}
+
+/// The saved index of `root`, made the slot's current one (marked stale, so it gets rebuilt).
+fn load_saved(slot: &Slot, root: &Path) -> Option<Arc<Built>> {
+    let path = search::store::file_for(INDEX_DIR.get()?, root);
+    let (index, mode) = search::store::load_from(&path).ok()?;
+    if index.root.to_string_lossy().to_lowercase() != root.to_string_lossy().to_lowercase() {
+        return None;
+    }
+    let b = Arc::new(Built { index, mode, built_at: Instant::now(), dirs: Mutex::new(HashMap::new()), subtrees: Mutex::new(HashMap::new()) });
+    slot.stale.store(true, Ordering::Relaxed);
+    *slot.current.lock().ok()? = Some(b.clone());
+    Some(b)
+}
+
+/// How long one index may take to answer a keystroke in a release build before it is logged.
+const SEARCH_BUDGET_MS: f64 = 150.0;
+
+/// Logs a search that went over budget (counts and timings only, never the query or paths),
+/// so slowdowns like a fragmented-heap one show up in the log instead of going unnoticed.
+fn note_slow(kind: &str, items: usize, indexes: usize, elapsed_ms: f64) {
+    if cfg!(debug_assertions) || elapsed_ms <= SEARCH_BUDGET_MS * indexes as f64 {
+        return;
+    }
+    crate::diag::write("warn", &format!("slow {kind} search: {items} items in {indexes} index(es) took {elapsed_ms:.0} ms"));
+}
+
+/// Folders (relative to the indexed root, lower case) whose changes are noise for search.
+const CHURN: &[&str] = &[
+    "$recycle.bin",
+    "system volume information",
+    "windows",
+    r"programdata\microsoft",
+    "pagefile.sys",
+    "swapfile.sys",
+    "hiberfil.sys",
+];
+/// Folder names that hold throwaway files wherever they are.
+const CHURN_NAMES: &[&str] = &["temp", "tmp", "cache", "caches", "code cache", "gpucache", "inetcache", "crashpad", "logs", "node_modules", ".git"];
+
+/// True for a change (path relative to the indexed root) that shouldn't make a search index stale.
+fn is_churn(rel: &str) -> bool {
+    let rel = rel.to_lowercase();
+    CHURN.iter().any(|c| rel == *c || rel.starts_with(&format!("{c}\\")))
+        || rel.split('\\').rev().skip(1).any(|seg| CHURN_NAMES.contains(&seg))
+}
+
+#[cfg(test)]
+mod churn_tests {
+    use super::is_churn;
+
+    #[test]
+    fn noise_folders_are_ignored_and_real_changes_are_not() {
+        assert!(is_churn(r"Windows\Temp\x.etl"));
+        assert!(is_churn(r"$Recycle.Bin\S-1\x"));
+        assert!(is_churn(r"Users\me\AppData\Local\Temp\a.tmp"));
+        assert!(is_churn(r"Users\me\AppData\Local\Zen\Cache\x"));
+        assert!(is_churn(r"code\proj\node_modules\left-pad\index.js"));
+        assert!(!is_churn(r"Users\me\Documents\report.docx"));
+        assert!(!is_churn(r"Users\me\Documents\Cache.txt"));
+        // An index rooted inside a churning folder still sees its own changes.
+        assert!(!is_churn("a.tmp"));
+        assert!(!is_churn(r"WindowsApps\x"));
     }
 }
 

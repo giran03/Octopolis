@@ -348,6 +348,12 @@ export function AppearanceTab() {
         <SettingRow label="Animations" hint="Reduced keeps quick color changes and drops movement">
           <Segmented label="Animations" value={settings.motion()} options={MOTION} onChange={(motion) => settings.set({ motion })} />
         </SettingRow>
+        <SettingRow label="Animated drag preview" hint="Dragged files follow the pointer as up to three springy thumbnails. Off shows Windows' own drag picture">
+          <Toggle label="Animated drag preview" checked={settings.dragPreview()} onChange={(dragPreview) => settings.set({ dragPreview })} />
+        </SettingRow>
+        <SettingRow label="Transfer animations" hint="Files fly into the shelf, the Recycle Bin or the other pane when you send them there">
+          <Toggle label="Transfer animations" checked={settings.transferMotion()} onChange={(transferMotion) => settings.set({ transferMotion })} />
+        </SettingRow>
         <SettingRow label="Tooltips" hint="Small labels when you hover or focus a button">
           <Toggle label="Tooltips" checked={settings.tooltips()} onChange={(tooltips) => settings.set({ tooltips })} />
         </SettingRow>

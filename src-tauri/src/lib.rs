@@ -155,6 +155,7 @@ pub fn run() {
             tools_cmd::file_properties,
             tools_cmd::file_properties_many,
             tools_cmd::file_details,
+            tools_cmd::set_file_details,
             tools_cmd::folder_stats,
             tools_cmd::set_file_attributes,
             tools_cmd::set_file_times,

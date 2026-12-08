@@ -1,0 +1,11 @@
+# Store text files with LF in the repository, whatever line endings each checkout uses.
+* text=auto
+
+# Binary files are never touched.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.woff2 binary
+*.exe binary
+*.dll binary

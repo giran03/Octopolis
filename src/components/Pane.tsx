@@ -1,5 +1,6 @@
 // One pane: tab strip, navigation toolbar with path bar and filter, file list.
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { ops } from "../state/ops";
 import type { Edge } from "../lib/layout";
 import * as A from "../actions";
 import { errorText, listDir, resolvePath } from "../lib/ipc";
@@ -70,6 +71,9 @@ export function Pane(props: { pane: PaneModel }) {
     <section ref={host} class="pane" classList={{ active: active() }} onMouseDown={() => workspace.focusPane(props.pane.id)}>
       <TabStrip pane={props.pane} />
       <EdgeZones paneId={props.pane.id} host={() => host} />
+      <Show when={tab() && ops.incoming(tab()!.path())}>
+        {(inc) => <IncomingRing fraction={inc().fraction} label={inc().label} />}
+      </Show>
       <Show when={tab()} keyed>
         {(t) => (
           <>
@@ -607,6 +611,20 @@ function PathBar(props: { tab: TabModel; editing: boolean; setEditing: (v: boole
           </For>
         </div>
       </Show>
+    </div>
+  );
+}
+
+/** A small ring in the corner of a pane while files are being copied or moved into its folder. */
+function IncomingRing(props: { fraction: number; label: string }) {
+  const R = 9;
+  const C = 2 * Math.PI * R;
+  return (
+    <div class="pane-incoming" role="status" aria-label={`${props.label}, ${Math.round(props.fraction * 100)}%`} data-tooltip={`${props.label} · ${Math.round(props.fraction * 100)}%`}>
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r={R} class="pane-incoming-track" />
+        <circle cx="12" cy="12" r={R} class="pane-incoming-bar" stroke-dasharray={`${C}`} stroke-dashoffset={`${C * (1 - props.fraction)}`} />
+      </svg>
     </div>
   );
 }

@@ -1,8 +1,9 @@
 // Properties (Alt+Enter): a General page (editable dates and attributes,
 // checksums) and a Details page with the shell's own property list.
 import { createResource, createSignal, For, Show } from "solid-js";
+import { mergeDetails, ratingFor, starsOf, type MergedRow } from "../lib/detailsMerge";
 import { formatDate, formatSize, typeLabel } from "../lib/format";
-import { errorText, fileChecksum, fileDetails, folderStats, filePropertiesMany, setFileAttributes, setFileTimes, type ChecksumKind, type FileAttributes, type FileProperties } from "../lib/ipc";
+import { errorText, fileChecksum, fileDetails, folderStats, filePropertiesMany, setFileAttributes, setFileDetails, setFileTimes, type ChecksumKind, type FileAttributes, type FileProperties } from "../lib/ipc";
 import { baseName, parentPath, samePath } from "../lib/paths";
 import { ui } from "../state/ui";
 import { workspace } from "../state/workspace";
@@ -106,7 +107,7 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
     return times.length ? `${formatDate(Math.min(...times))} – ${formatDate(Math.max(...times))}` : "";
   };
 
-  const showDetails = () => single() && page() === "details";
+  const showDetails = () => page() === "details";
   const summary = () => {
     const p = first();
     if (!single()) return `${formatSize(totalSize())} in all`;
@@ -137,12 +138,10 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
             </h2>
             <span class="props-summary">{summary()}</span>
           </div>
-          <Show when={single()}>
-            <Segmented label="Properties page" value={page()} options={PAGES} onChange={setPage} />
-          </Show>
+          <Segmented label="Properties page" value={page()} options={PAGES} onChange={setPage} />
         </header>
         <Show when={info()} fallback={<p class="muted">Reading…</p>}>
-          <Show when={!showDetails()} fallback={<Details path={props.paths[0]} />}>
+          <Show when={!showDetails()} fallback={<Details paths={props.paths} />}>
             <section class="props-card">
               <dl class="props-grid">
                 <Show when={single() && first()}>
@@ -308,22 +307,45 @@ export function PropertiesDialog(props: { paths: readonly string[] }) {
   );
 }
 
-/** The shell's Details list: only the groups and properties this item has. */
-function Details(props: { path: string }) {
-  const [groups] = createResource(() => props.path, (path) => fileDetails(path));
+/** Items read at most for the Details page of a large selection. */
+const MAX_DETAIL_ITEMS = 50;
+/** A property handler that takes longer than this (a hung network share, say) gets a message instead. */
+const DETAILS_TIMEOUT_MS = 10000;
+
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error("Windows is taking too long to read the details")), ms))]);
+
+/** The shell's Details list: what these items all have, with editable descriptive properties. */
+function Details(props: { paths: readonly string[] }) {
+  const [details, { refetch }] = createResource(
+    () => props.paths.slice(0, MAX_DETAIL_ITEMS),
+    (paths) => withTimeout(Promise.all(paths.map((p) => fileDetails(p))), DETAILS_TIMEOUT_MS).then(mergeDetails),
+  );
+  const save = async (key: string, text: string) => {
+    try {
+      await setFileDetails([...props.paths], [[key, text]]);
+      await refetch();
+      ui.toast("Details saved");
+    } catch (e) {
+      ui.toast(`Couldn't save: ${errorText(e)}`);
+    }
+  };
   const copyAll = () => {
-    const text = (groups() ?? []).map((g) => [g.title, ...g.rows.map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join("\n")).join("\n\n");
+    const text = (details()?.groups ?? []).map((g) => [g.title, ...g.rows.map((r) => `${r.name}: ${r.value ?? "(mixed)"}`)].filter(Boolean).join("\n")).join("\n\n");
     void copyText(text, "Details");
   };
   return (
     <div class="props-details">
-      <Show
-        when={!groups.loading}
-        fallback={<p class="muted">Reading…</p>}
-      >
-        <Show when={!groups.error} fallback={<p class="muted">Couldn't read the details: {errorText(groups.error)}</p>}>
-          <Show when={groups()?.length} fallback={<p class="muted">Windows has no details for this item.</p>}>
-            <For each={groups()}>
+      <Show when={!details.loading || details.latest} fallback={<p class="muted">Reading…</p>}>
+        <Show when={!details.error} fallback={<p class="muted">Couldn't read the details: {errorText(details.error)}</p>}>
+          <Show when={props.paths.length > MAX_DETAIL_ITEMS}>
+            <p class="muted small">Showing what the first {MAX_DETAIL_ITEMS} items have in common.</p>
+          </Show>
+          <Show when={details()?.quickOnly}>
+            <p class="muted small">Stored online or on a network share: showing quick details only, so nothing has to be downloaded.</p>
+          </Show>
+          <Show when={details()?.groups.length} fallback={<p class="muted">Windows has no details for {props.paths.length === 1 ? "this item" : "these items together"}.</p>}>
+            <For each={details()!.groups}>
               {(g) => (
                 <section class="props-card">
                   <Show when={g.title}>
@@ -331,10 +353,16 @@ function Details(props: { path: string }) {
                   </Show>
                   <dl class="props-grid">
                     <For each={g.rows}>
-                      {([name, value]) => (
+                      {(r) => (
                         <>
-                          <dt>{name}</dt>
-                          <dd class="props-value">{value}</dd>
+                          <dt>{r.name}</dt>
+                          <dd class="props-value">
+                            <Show when={r.editable} fallback={r.value ?? <span class="muted">Mixed</span>}>
+                              <Show when={r.key === "System.Rating"} fallback={<EditableValue row={r} onSave={(t) => void save(r.key, t)} />}>
+                                <Stars stars={starsOf(r.raw)} mixed={r.raw === null} onPick={(s) => void save(r.key, ratingFor(s))} />
+                              </Show>
+                            </Show>
+                          </dd>
                         </>
                       )}
                     </For>
@@ -349,6 +377,70 @@ function Details(props: { path: string }) {
         </Show>
       </Show>
     </div>
+  );
+}
+
+/** A property value that turns into a text box on click; Enter or leaving the box saves it. */
+function EditableValue(props: { row: MergedRow; onSave: (text: string) => void }) {
+  const [editing, setEditing] = createSignal(false);
+  const start = props.row.raw ?? "";
+  const placeholder = () => (props.row.raw === null ? "Mixed: type to set for all" : `Add ${props.row.name.toLowerCase()}`);
+  const finish = (input: HTMLInputElement, keep: boolean) => {
+    setEditing(false);
+    if (keep && input.value !== start) props.onSave(input.value);
+  };
+  return (
+    <Show
+      when={editing()}
+      fallback={
+        <button class="props-edit" title="Click to edit" onClick={() => setEditing(true)}>
+          {props.row.value || <span class="muted">{placeholder()}</span>}
+        </button>
+      }
+    >
+      <input
+        class="text-input props-edit-input"
+        ref={(el) => queueMicrotask(() => (el.focus(), el.select()))}
+        value={start}
+        placeholder={placeholder()}
+        spellcheck={false}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") finish(e.currentTarget, true);
+          else if (e.key === "Escape") {
+            e.stopPropagation();
+            finish(e.currentTarget, false);
+          }
+        }}
+        onBlur={(e) => editing() && finish(e.currentTarget, true)}
+      />
+    </Show>
+  );
+}
+
+/** One to five stars; clicking the current rating clears it. */
+function Stars(props: { stars: number; mixed: boolean; onPick: (stars: number) => void }) {
+  const [hover, setHover] = createSignal(0);
+  return (
+    <span class="props-stars" role="radiogroup" aria-label="Rating" onMouseLeave={() => setHover(0)}>
+      <For each={[1, 2, 3, 4, 5]}>
+        {(s) => (
+          <button
+            class="props-star"
+            classList={{ on: (hover() || props.stars) >= s }}
+            role="radio"
+            aria-checked={props.stars === s}
+            aria-label={`${s} star${s === 1 ? "" : "s"}`}
+            onMouseEnter={() => setHover(s)}
+            onClick={() => props.onPick(props.stars === s ? 0 : s)}
+          >
+            <MaterialIcon name="star" size={16} />
+          </button>
+        )}
+      </For>
+      <Show when={props.mixed}>
+        <span class="muted small">Mixed</span>
+      </Show>
+    </span>
   );
 }
 

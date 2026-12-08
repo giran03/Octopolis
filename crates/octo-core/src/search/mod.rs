@@ -10,6 +10,7 @@ pub mod content;
 pub mod index;
 pub mod query;
 pub mod rank;
+pub mod store;
 pub mod usn;
 pub mod walk;
 

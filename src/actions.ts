@@ -17,6 +17,7 @@ import { MAX_DROP_FILE_BYTES, mediaCandidates, nameForDropped, type DropSnapshot
 import { actionApplies, expandCommand, placeholderNeeds, type CustomAction, type Item } from "./lib/customActions";
 import { ops } from "./state/ops";
 import { dragState, endNativeDrag } from "./state/drag";
+import { flySelectionTo, selectedItems, targets as flyTargets, vanish } from "./state/fly";
 import { loadJson, saveJson, settings } from "./state/settings";
 import { shelf } from "./state/shelf";
 import type { TabModel } from "./state/tab";
@@ -162,15 +163,22 @@ export function copySelection(tab: TabModel, mode: "copy" | "cut") {
   ui.toast(`${mode === "cut" ? "Cut" : "Copied"} ${paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`}`);
 }
 
-/** Moves `paths` to the Recycle Bin, asking first when "Confirm before deleting" is enabled. */
-export function recyclePaths(paths: readonly string[]) {
+/**
+ * Moves `paths` to the Recycle Bin, asking first when "Confirm before deleting" is enabled.
+ * `going` runs just before they go (the selection flying into the bin).
+ */
+export function recyclePaths(paths: readonly string[], going?: () => void) {
   if (paths.length === 0) return;
-  if (!settings.confirmRecycle()) return ops.remove([...paths], false);
+  const remove = () => {
+    going?.();
+    return ops.remove([...paths], false);
+  };
+  if (!settings.confirmRecycle()) return remove();
   ui.ask({
     title: "Move to Recycle Bin?",
     body: paths.length === 1 ? `"${baseName(paths[0])}" will be moved to the Recycle Bin.` : `These ${paths.length} items will be moved to the Recycle Bin.`,
     confirmLabel: "Move to Recycle Bin",
-    onConfirm: () => ops.remove([...paths], false),
+    onConfirm: () => void remove(),
   });
 }
 
@@ -178,14 +186,17 @@ export function deleteSelection(tab: TabModel, permanent: boolean) {
   if (blockedInArchive(tab)) return;
   const paths = targets(tab);
   if (paths.length === 0) return;
-  if (!permanent) return recyclePaths(paths);
+  if (!permanent) return recyclePaths(paths, () => flySelectionTo(flyTargets.bin));
   const what = paths.length === 1 ? `"${baseName(paths[0])}"` : `these ${paths.length} items`;
   ui.ask({
     title: "Delete permanently?",
     body: `${what} will be deleted without going to the Recycle Bin. This can't be undone.`,
     confirmLabel: "Delete",
     danger: true,
-    onConfirm: () => ops.remove(paths, true),
+    onConfirm: () => {
+      vanish(selectedItems());
+      return ops.remove(paths, true);
+    },
   });
 }
 
@@ -253,7 +264,9 @@ export function nativeContextMenu(tab: TabModel) {
 
 export function addToShelf(tab: TabModel) {
   const paths = targets(tab);
-  if (paths.length) shelf.add(paths);
+  if (!paths.length) return;
+  shelf.add(paths);
+  flySelectionTo(flyTargets.shelf);
 }
 
 const PRESETS_KEY = "octopolis.presets.v1";
@@ -362,6 +375,7 @@ export function sendToOtherPane(tab: TabModel, kind: "copy" | "move") {
   if (there.archive()) return ui.toast("Archives are read-only here.");
   const paths = targets(tab);
   if (paths.length === 0) return;
+  flySelectionTo(flyTargets.otherPane, true);
   if (tab.archive()) return dropPaths(paths, there.path(), true, tab.archive());
   void ops.transfer(kind, paths, there.path());
 }
@@ -378,6 +392,7 @@ export async function transferToPicked(tab: TabModel, kind: "copy" | "move") {
     return void ui.toast(`Couldn't open the folder picker: ${errorText(e)}`);
   }
   if (!dest) return;
+  if (otherPaneTab() && samePath(otherPaneTab()!.path(), dest)) flySelectionTo(flyTargets.otherPane, true);
   if (tab.archive()) return dropPaths(paths, dest, true, tab.archive());
   void ops.transfer(kind, paths, dest);
 }
@@ -473,7 +488,8 @@ export async function setCloudKeep(tab: TabModel, keep: boolean) {
 export async function dragOut(paths: readonly string[]) {
   dragState.native = true;
   try {
-    const dropped = await startNativeDrag([...paths]);
+    // With the animated preview on, Windows gets no picture of its own, so it doesn't show twice.
+    const dropped = await startNativeDrag([...paths], !settings.dragPreview());
     // A drop in Explorer may have moved the items away.
     if (dropped) for (const t of workspace.allTabs()) void t.refresh();
   } catch (e) {

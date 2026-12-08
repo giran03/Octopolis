@@ -4,8 +4,8 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import * as A from "../actions";
-import { applyCompletion, commonExtensions, completionsFor, FILTERS, finderScore, ghostFor, isTightMatch, textOf, tokenAt } from "../lib/finderLogic";
-import { formatSize } from "../lib/format";
+import { applyCompletion, CHIPS, commonExtensions, completionsFor, FILTERS, finderScore, ghostFor, hasChip, isTightMatch, textOf, tokenAt, toggleChip } from "../lib/finderLogic";
+import { formatDate, formatSize } from "../lib/format";
 import { fuzzyMatch, fuzzyRank, type FuzzyMatch } from "../lib/fuzzy";
 import { errorText, quickSearch, quickSearchDrives, type QuickResult } from "../lib/ipc";
 import { isDir } from "../lib/listing";
@@ -16,6 +16,7 @@ import { keybindings } from "../state/keybindings";
 import type { TabModel } from "../state/tab";
 import { tags } from "../state/tags";
 import { ui } from "../state/ui";
+import { GridThumb } from "./Extras";
 import { Highlight } from "./Highlight";
 import { IconLayers, IconSearch, MaterialIcon, TypeIcon } from "./Icons";
 
@@ -28,6 +29,9 @@ const INDEXING_MS = 1500;
 /** Hits asked of the index; the best of them are re-ranked here. */
 const ASK_LIMIT = 150;
 const LOCAL_ROWS = 5;
+/** The preview beside the list, and its picture. */
+const PREVIEW_WIDTH = 200;
+const PREVIEW_THUMB = 96;
 const DEEP_ROWS = 12;
 const RECENT_ROWS = 5;
 /** While drives are still being indexed, ask again this often so their results join as each one is ready. */
@@ -54,6 +58,8 @@ interface Row {
   readonly props?: () => void;
   readonly forget?: () => void;
   readonly run: () => void;
+  /** What the preview beside the list shows for a file or folder row. */
+  readonly meta?: { readonly dir: boolean; readonly size?: number; readonly modified?: number };
 }
 
 const relativeDir = (root: string, path: string): string => {
@@ -197,7 +203,7 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
   };
   const remember = (path: string, dir: boolean) => {
     finder.rememberOpen(path, dir);
-    if (value().trim()) finder.rememberQuery(value());
+    if (value().trim()) finder.rememberQuery(value(), root());
   };
   const openPath = (path: string, dir: boolean) => {
     remember(path, dir);
@@ -220,7 +226,7 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
   const showAll = () => {
     const q = value().trim();
     if (!q || !indexable()) return;
-    finder.rememberQuery(q);
+    finder.rememberQuery(q, root());
     finish();
     if (!deep()) tab().setFilter("");
     void tab().runSearch(q);
@@ -248,6 +254,7 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
     reveal: () => revealPath(path, dir),
     props: () => properties(path),
     run: () => openPath(path, dir),
+    meta: { dir },
     ...extra,
   });
 
@@ -267,7 +274,7 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
     }
 
     if (!q.trim()) {
-      finder.queries().slice(0, RECENT_ROWS).forEach((r) =>
+      finder.queriesFor(root()).slice(0, RECENT_ROWS).forEach((r) =>
         out.push({
           key: `q:${r}`,
           group: "Recent searches",
@@ -302,7 +309,11 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
       for (const { item: i, match } of tight.slice(0, LOCAL_ROWS)) {
         const path = t.pathOf(i);
         seen.add(path.toLowerCase());
-        out.push(pathRow(path, isDir(l, i), "In this folder", { positions: match.positions, hint: isDir(l, i) ? "Folder" : formatSize(Number(l.sizes[i])) }));
+        out.push(pathRow(path, isDir(l, i), "In this folder", {
+            positions: match.positions,
+            hint: isDir(l, i) ? "Folder" : formatSize(Number(l.sizes[i])),
+            meta: { dir: isDir(l, i), size: Number(l.sizes[i]), modified: l.mtimes[i] },
+          }));
       }
     }
     // Below it: from the index, re-ranked by name fit, past use and depth.
@@ -324,7 +335,11 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
       for (const { h } of ranked) {
         const name = baseName(h.path);
         const m: FuzzyMatch | null = text ? fuzzyMatch(text, name) : null;
-        out.push(pathRow(h.path, h.dir, allDrives() ? "On all drives" : "In subfolders", { positions: m?.positions, hint: h.dir ? ago(h.modified, now) : `${formatSize(h.size)} · ${ago(h.modified, now)}` }));
+        out.push(pathRow(h.path, h.dir, allDrives() ? "On all drives" : "In subfolders", {
+            positions: m?.positions,
+            hint: h.dir ? ago(h.modified, now) : `${formatSize(h.size)} · ${ago(h.modified, now)}`,
+            meta: { dir: h.dir, size: h.size, modified: h.modified },
+          }));
       }
     }
     if (indexable()) {
@@ -342,6 +357,11 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
   });
 
   const hotRow = (): Row | undefined => rows()[Math.min(hot(), rows().length - 1)];
+  /** The highlighted file or folder, shown beside the list when there is room. */
+  const preview = createMemo(() => {
+    const r = hotRow();
+    return r?.path && r.meta && place().width + PREVIEW_WIDTH <= window.innerWidth - 24 ? { path: r.path, label: r.label, ...r.meta } : null;
+  });
   const move = (to: number) => setHot(Math.max(0, Math.min(to, rows().length - 1)));
   createEffect(() => {
     const i = Math.min(hot(), rows().length - 1);
@@ -492,10 +512,22 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
         <Portal>
           <div
             class="finder"
-            style={{ top: `${place().top}px`, right: `${place().right}px`, width: `${place().width}px` }}
+            style={{ top: `${place().top}px`, right: `${place().right}px`, width: `${place().width + (preview() ? PREVIEW_WIDTH : 0)}px` }}
             // Clicking in the finder must not take the focus from the box (which would close it).
             onMouseDown={(e) => e.preventDefault()}
           >
+            <Show when={!deep()}>
+              <div class="finder-chips" role="toolbar" aria-label="Filters">
+                <For each={CHIPS}>
+                  {(c) => (
+                    <button class="finder-chip" classList={{ on: hasChip(value(), c.token) }} aria-pressed={hasChip(value(), c.token)} title={c.token} onClick={() => putText(toggleChip(value(), c.token))}>
+                      {c.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class="finder-split">
             <div class="finder-list" role="listbox" id={`${id}-list`} ref={list}>
               <For each={rows()}>
                 {(r, i) => (
@@ -528,6 +560,24 @@ export function SearchBox(props: { tab: TabModel; ref: (el: HTMLInputElement) =>
                   </>
                 )}
               </For>
+            </div>
+            <Show when={preview()} keyed>
+              {(p) => (
+                <div class="finder-preview" aria-hidden="true">
+                  <div class="finder-preview-thumb">
+                    <GridThumb path={p.path} name={p.label} dir={p.dir} modified={p.modified ?? 0} virtual={false} size={PREVIEW_THUMB} />
+                  </div>
+                  <div class="finder-preview-name">{p.label}</div>
+                  <div class="finder-preview-meta">{parentPath(p.path) ?? ""}</div>
+                  <Show when={!p.dir && p.size !== undefined}>
+                    <div class="finder-preview-meta">{formatSize(p.size ?? 0)}</div>
+                  </Show>
+                  <Show when={p.modified}>
+                    <div class="finder-preview-meta">Modified {formatDate(p.modified ?? 0)}</div>
+                  </Show>
+                </div>
+              )}
+            </Show>
             </div>
             <div class="palette-foot finder-foot" aria-live="polite">
               <Show when={status()}>

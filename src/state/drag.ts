@@ -121,6 +121,14 @@ export function endDrag() {
   for (const fn of resets) fn();
 }
 
+/** True when a dragleave is the pointer leaving the window, not moving between elements (a drag over the
+ * very first pixel of the window used to count as leaving it). */
+export function leftWindow(e: { relatedTarget: EventTarget | null; clientX: number; clientY: number }): boolean {
+  if (e.relatedTarget !== null) return false;
+  const inside = e.clientX > 0 && e.clientY > 0 && e.clientX < innerWidth - 1 && e.clientY < innerHeight - 1;
+  return !inside;
+}
+
 /** A drag that goes this long without a dragover event is over (the source vanished, or it was cancelled). */
 const QUIET_MS = 1500;
 
@@ -155,12 +163,20 @@ export function trackDrags() {
     stopWatching();
     watchdog = setInterval(() => Date.now() - lastSeen > QUIET_MS && stop(), 400);
   });
-  window.addEventListener("dragover", () => (lastSeen = Date.now()), true);
+  window.addEventListener(
+    "dragover",
+    () => (lastSeen = Date.now()),
+    true,
+  );
   window.addEventListener("dragend", stop);
   // After the drop zones have handled the drop, not before (a capture listener runs first).
   window.addEventListener("drop", () => setTimeout(stop, 0), true);
   // The pointer leaving the window, or a plain click afterwards, ends the drag too.
-  window.addEventListener("dragleave", (e) => e.relatedTarget === null && !e.clientX && !e.clientY && stop());
+  window.addEventListener("dragleave", (e) => {
+    if (!leftWindow(e)) return;
+    // A native drag carries on outside the window: only the preview goes.
+    if (!dragState.native) stop();
+  });
   window.addEventListener("pointerdown", stop, true);
   // Mouse moves with no button held can't happen during a native drag, so the drag is already over.
   window.addEventListener("mousemove", (e) => dragging() && e.buttons === 0 && stop(), true);

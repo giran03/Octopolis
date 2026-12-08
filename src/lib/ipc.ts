@@ -246,7 +246,8 @@ export const runPath = (path: string) => invoke<void>("run_path", { path });
 export const readBytes = (path: string) => invoke<ArrayBuffer>("read_bytes", { path });
 export const thumbnail = (path: string, size: number, iconOnly: boolean) => invoke<ArrayBuffer>("thumbnail", { path, size, iconOnly });
 /** Starts a Windows drag of real files out of the window; resolves true when they were dropped somewhere. */
-export const startNativeDrag = (paths: string[]) => invoke<boolean>("start_native_drag", { paths });
+/** `withImage` false leaves Windows' drag picture out (the app draws its own preview). */
+export const startNativeDrag = (paths: string[], withImage = true) => invoke<boolean>("start_native_drag", { paths, withImage });
 /** Saves a dropped file's bytes in a folder under an unused name; returns the new path. */
 export const saveDroppedFile = (dir: string, name: string, data: Uint8Array) =>
   invoke<string>("save_dropped_file", data, { headers: { "x-dir": encodeURIComponent(dir), "x-name": encodeURIComponent(name) } });
@@ -452,13 +453,29 @@ export type ChecksumKind = "blake3" | "sha256" | "md5";
 export const fileProperties = (path: string) => invoke<FileProperties>("file_properties", { path });
 /** Properties of many paths in one call; null for one that can't be read. */
 export const filePropertiesMany = (paths: string[]) => invoke<(FileProperties | null)[]>("file_properties_many", { paths });
+export interface DetailRow {
+  /** Canonical property name, such as "System.Title". */
+  readonly key: string;
+  readonly name: string;
+  /** The value as Windows formats it. */
+  readonly value: string;
+  /** The value as editable text (editable rows only). */
+  readonly raw: string;
+  readonly editable: boolean;
+}
 export interface DetailGroup {
   readonly title: string;
-  /** [property name, value as Windows formats it]. */
-  readonly rows: readonly (readonly [string, string])[];
+  readonly rows: readonly DetailRow[];
+}
+export interface FileDetails {
+  readonly groups: readonly DetailGroup[];
+  /** Only quick properties were read: the file is stored online or on a network share. */
+  readonly quickOnly: boolean;
 }
 /** The shell's Details list for one item: only the properties its type has and that are filled in. */
-export const fileDetails = (path: string) => invoke<DetailGroup[]>("file_details", { path });
+export const fileDetails = (path: string) => invoke<FileDetails>("file_details", { path });
+/** Writes descriptive properties (title, tags, rating…) to every path; an empty value clears one. */
+export const setFileDetails = (paths: string[], values: [string, string][]) => invoke<void>("set_file_details", { paths, values });
 export const setFileAttributes =(paths: string[], attributes: FileAttributes) => invoke<void>("set_file_attributes", { paths, attributes });
 export const setFileTimes = (path: string, times: { createdMs?: number; modifiedMs?: number; accessedMs?: number }) =>
   invoke<void>("set_file_times", { path, createdMs: times.createdMs ?? null, modifiedMs: times.modifiedMs ?? null, accessedMs: times.accessedMs ?? null });

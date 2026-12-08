@@ -412,18 +412,56 @@ pub async fn file_properties_many(paths: Vec<PathBuf>) -> Result<Vec<Option<Prop
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailRowDto {
+    key: String,
+    name: String,
+    value: String,
+    raw: String,
+    editable: bool,
+}
+
+#[derive(Serialize)]
 pub struct DetailGroupDto {
     title: String,
-    rows: Vec<(String, String)>,
+    rows: Vec<DetailRowDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailsDto {
+    groups: Vec<DetailGroupDto>,
+    quick_only: bool,
 }
 
 /// The shell's Details list for a file: only what this file type has and fills in.
 #[tauri::command]
-pub async fn file_details(path: PathBuf) -> Result<Vec<DetailGroupDto>, String> {
+pub async fn file_details(path: PathBuf) -> Result<DetailsDto, String> {
     crate::off_main(move || {
-        octo_core::shell_props::details(&path)
-            .map(|groups| groups.into_iter().map(|g| DetailGroupDto { title: g.title, rows: g.rows }).collect())
-            .map_err(|e| e.to_string())
+        let d = octo_core::shell_props::details(&path).map_err(|e| e.to_string())?;
+        Ok(DetailsDto {
+            quick_only: d.quick_only,
+            groups: d
+                .groups
+                .into_iter()
+                .map(|g| DetailGroupDto {
+                    title: g.title,
+                    rows: g.rows.into_iter().map(|r| DetailRowDto { key: r.key, name: r.name, value: r.value, raw: r.raw, editable: r.editable }).collect(),
+                })
+                .collect(),
+        })
+    })
+    .await
+}
+
+/// Writes descriptive properties (title, tags, rating…) to every path; stops at the first failure.
+#[tauri::command]
+pub async fn set_file_details(paths: Vec<PathBuf>, values: Vec<(String, String)>) -> Result<(), String> {
+    crate::off_main(move || {
+        for p in &paths {
+            octo_core::shell_props::set_details(p, &values).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     })
     .await
 }

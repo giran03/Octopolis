@@ -101,6 +101,10 @@ interface Settings {
   bentoHideNames: boolean;
   /** Show media extension tag badges on cards in Bento view. */
   bentoShowTags: boolean;
+  /** Dragged files follow the pointer as up to three springy thumbnails. */
+  dragPreview: boolean;
+  /** Files fly into where they go: the shelf, the Recycle Bin, the other pane. */
+  transferMotion: boolean;
   /** Delay in milliseconds before showing a tooltip on hover/focus. */
   tooltipDelayMs: number;
   /** Corner roundedness of the main application window. */
@@ -124,7 +128,7 @@ export type TerminalShell = "powershell" | "pwsh" | "cmd";
 export type MotionPref = "system" | "reduce" | "full";
 export type UpdateMode = "off" | "notify" | "auto";
 
-const DEFAULTS: Settings = { showHidden: false, sidebarOpen: true, vimMode: false, inspectorOpen: false, verifyCopies: false, speedLimit: null, terminalOpen: false, terminalSync: true, showCommits: false, theme: "Midnight", customThemes: [], systemLight: "", systemDark: "", accent: null, uiScale: 100, density: "normal", densityRow: 0, pinnedActions: [], startFolder: "home", startPath: "", confirmRecycle: true, autoFolderSizes: true, showThumbnails: true, shellIcons: true, terminalShell: "powershell", motion: "system", tooltips: true, tooltipDelayMs: 700, showHints: true, shelfAutoOpen: true, showPinned: true, showRecent: true, sidebarNamesOnly: false, updateMode: "auto", lastUpdateCheck: 0, keepInTray: false, summonKey: "off", dialogAssist: false, dialogAssistExclude: "", catchExplorer: false, catchWinE: true, fileColumns: ["modified", "type", "size"], columnWidths: {}, hideGitIgnored: false, editorPath: "", editorOpensText: false, iconWeight: 200, showExtensions: true, autoView: true, confirmMoveFolders: false, iconScale: 100, uiFont: "", googleFonts: false, welcomeSeen: false, lastSeenVersion: "", iconFill: false, iconStyle: "outlined", notifyDone: true, keepAwake: true, bentoHideNames: true, bentoShowTags: true, windowCorners: "system", windowControls: "macos", windowControlsSide: "right" };
+const DEFAULTS: Settings = { showHidden: false, sidebarOpen: true, vimMode: false, inspectorOpen: false, verifyCopies: false, speedLimit: null, terminalOpen: false, terminalSync: true, showCommits: false, theme: "Midnight", customThemes: [], systemLight: "", systemDark: "", accent: null, uiScale: 100, density: "normal", densityRow: 0, pinnedActions: [], startFolder: "home", startPath: "", confirmRecycle: true, autoFolderSizes: true, showThumbnails: true, shellIcons: true, terminalShell: "powershell", motion: "system", tooltips: true, tooltipDelayMs: 700, showHints: true, shelfAutoOpen: true, showPinned: true, showRecent: true, sidebarNamesOnly: false, updateMode: "auto", lastUpdateCheck: 0, keepInTray: false, summonKey: "off", dialogAssist: false, dialogAssistExclude: "", catchExplorer: false, catchWinE: true, fileColumns: ["modified", "type", "size"], columnWidths: {}, hideGitIgnored: false, editorPath: "", editorOpensText: false, iconWeight: 200, showExtensions: true, autoView: true, confirmMoveFolders: false, iconScale: 100, uiFont: "", googleFonts: false, welcomeSeen: false, lastSeenVersion: "", iconFill: false, iconStyle: "outlined", notifyDone: true, keepAwake: true, bentoHideNames: true, bentoShowTags: true, dragPreview: true, transferMotion: true, windowCorners: "system", windowControls: "macos", windowControlsSide: "right" };
 
 export const SETTING_DEFAULTS: Readonly<Settings> = DEFAULTS;
 
@@ -241,6 +245,8 @@ export const settings = createRoot(() => {
     lastUpdateCheck: () => value.lastUpdateCheck,
     bentoHideNames: () => value.bentoHideNames,
     bentoShowTags: () => value.bentoShowTags,
+    dragPreview: () => value.dragPreview,
+    transferMotion: () => value.transferMotion,
     windowCorners: () => value.windowCorners,
     windowControls: () => value.windowControls,
     windowControlsSide: () => value.windowControlsSide,

@@ -734,6 +734,80 @@ input {
   cursor: default;
 }
 
+.finder-chips {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 8px 2px;
+}
+
+.finder-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.finder-chip:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.finder-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.finder-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.finder-split > .finder-list {
+  min-width: 0;
+}
+
+.finder-preview {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 200px;
+  padding: 14px 12px;
+  border-left: 1px solid var(--border);
+  text-align: center;
+  overflow: hidden;
+}
+
+.finder-preview-thumb {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  margin-bottom: 6px;
+}
+
+.finder-preview-name {
+  max-width: 100%;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.finder-preview-meta {
+  max-width: 100%;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
 .finder-name {
   flex: none;
   max-width: 60%;
@@ -6456,3 +6530,184 @@ button.table-cell {
 .dt-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .dt-foot .btn { margin-left: auto; }
 .dt-flip { transform: scaleX(-1); }
+
+/* ---------- drag preview ---------- */
+.drag-ghost {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  contain: strict;
+  transition: opacity 0.16s ease;
+}
+
+.drag-ghost.away,
+.drag-ghost.leaving { opacity: 0; }
+
+.drag-ghost-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  overflow: visible;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.drag-ghost-card > :not(.drag-ghost-count, .drag-ghost-effect) { max-width: 56px; max-height: 56px; overflow: hidden; border-radius: 6px; }
+.drag-ghost-card img { display: block; max-width: 56px; max-height: 56px; object-fit: contain; }
+
+.drag-ghost-count {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  background: var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+}
+
+/* ---------- files flying into where they went ---------- */
+.fly-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  contain: strict;
+}
+
+.fly-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.3);
+  will-change: transform, opacity;
+}
+
+.fly-card > * { max-width: 34px; max-height: 34px; object-fit: contain; }
+
+/* ---------- files arriving in and leaving a folder ---------- */
+/* `translate` and `scale` combine with the transform that positions rows, so they don't fight it.
+   The glow is an inset shadow: rows already use their ::before and ::after. */
+.arriving {
+  animation: arrive 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.15) both, arrive-glow 1.3s ease-out both;
+  animation-delay: calc(var(--arrive-i, 0) * 40ms);
+}
+
+@keyframes arrive {
+  from { translate: 0 -10px; scale: 0.96; opacity: 0; }
+  to { translate: 0 0; scale: 1; opacity: 1; }
+}
+
+@keyframes arrive-glow {
+  from { box-shadow: inset 0 0 0 999px var(--accent-soft), 0 0 0 1px var(--accent); }
+  to { box-shadow: inset 0 0 0 999px transparent, 0 0 0 1px transparent; }
+}
+
+.leaving {
+  opacity: 0.4;
+  scale: 0.98;
+  transition: opacity 0.2s ease, scale 0.2s ease;
+}
+
+:root.reduce-motion .arriving { animation: none; }
+
+/* ---------- properties: editable details ---------- */
+.props-edit {
+  display: block;
+  width: 100%;
+  margin: -3px -6px;
+  padding: 3px 6px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: text;
+}
+
+.props-edit:hover { border-color: var(--border); background: var(--surface-2); }
+.props-edit-input { width: 100%; margin: -4px 0; }
+.props-stars { display: inline-flex; align-items: center; gap: 2px; }
+
+.props-star {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--text-faint);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.props-star.on { color: #f5b301; }
+
+/* What a drop would do, on the front card of the drag preview. */
+.drag-ghost-effect {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  display: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+}
+
+.drag-ghost[data-effect="copy"] .drag-ghost-effect { display: grid; background: var(--ok, #2e9d5b); }
+.drag-ghost[data-effect="copy"] .drag-ghost-effect::before { content: "+"; }
+.drag-ghost[data-effect="move"] .drag-ghost-effect { display: grid; background: var(--accent); }
+.drag-ghost[data-effect="move"] .drag-ghost-effect::before { content: "\2192"; }
+.drag-ghost[data-effect="link"] .drag-ghost-effect { display: grid; background: var(--accent); }
+.drag-ghost[data-effect="link"] .drag-ghost-effect::before { content: "\2197"; }
+/* Nowhere to drop: the cards go faint. */
+.drag-ghost[data-effect="none"] .drag-ghost-card { opacity: 0.55; }
+
+/* ---------- files coming into a pane ---------- */
+.pane-incoming {
+  position: absolute;
+  top: 82px;
+  right: 14px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  box-shadow: var(--shadow);
+  animation: arrive 0.3s ease both;
+}
+
+.pane-incoming svg { transform: rotate(-90deg); }
+.pane-incoming-track { fill: none; stroke: var(--border); stroke-width: 3; }
+.pane-incoming-bar { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset 0.3s ease; }

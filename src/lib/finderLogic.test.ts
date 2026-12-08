@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCompletion, commonExtensions, completionsFor, depthBelow, finderScore, ghostFor, isFilterWord, isTightMatch, textOf, tokenAt } from "./finderLogic";
+import { applyCompletion, commonExtensions, completionsFor, depthBelow, finderScore, ghostFor, isFilterWord, isTightMatch, textOf, tokenAt, hasChip, toggleChip } from "./finderLogic";
 
 const ctx = { exts: ["pdf", "png", "psd", "docx"], tags: ["work", "Family photos"] };
 
@@ -80,5 +80,19 @@ describe("finder ranking", () => {
 
   it("lists the extensions of a folder, most common first", () => {
     expect(commonExtensions(["a.PNG", "b.png", "c.pdf", "README", ".gitignore", "d."])).toEqual(["png", "pdf"]);
+  });
+});
+
+describe("filter chips", () => {
+  it("adds a chip's filter, and removes it when clicked again", () => {
+    expect(toggleChip("report", "type:file")).toBe("report type:file ");
+    expect(hasChip("report type:file ", "type:file")).toBe(true);
+    expect(toggleChip("report type:file ", "type:file")).toBe("report");
+  });
+
+  it("keeps one filter of each kind", () => {
+    expect(toggleChip("report dm:today", "dm:week")).toBe("report dm:week ");
+    expect(toggleChip("", "type:dir")).toBe("type:dir ");
+    expect(hasChip("report ext:pdf", "ext:jpg")).toBe(false);
   });
 });

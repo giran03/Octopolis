@@ -165,3 +165,33 @@ export function commonExtensions(names: readonly string[], limit = 2000): string
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([e]) => e);
 }
+
+/** One-click filters shown as chips above the finder's results. */
+export const CHIPS: readonly { readonly label: string; readonly token: string }[] = [
+  { label: "Files", token: "type:file" },
+  { label: "Folders", token: "type:dir" },
+  { label: "Today", token: "dm:today" },
+  { label: "This week", token: "dm:week" },
+  { label: "Pictures", token: "ext:jpg,jpeg,png,gif,webp,heic,bmp,svg" },
+  { label: "Documents", token: "ext:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,md,rtf,odt" },
+  { label: "Videos", token: "ext:mp4,mkv,mov,avi,webm,wmv" },
+  { label: "Over 100 MB", token: "size:>100mb" },
+];
+
+const keyOf = (token: string) => token.slice(0, token.indexOf(":") + 1).toLowerCase();
+const words = (q: string) => q.split(/\s+/).filter(Boolean);
+
+/** True when `query` has exactly this chip's filter. */
+export function hasChip(query: string, token: string): boolean {
+  return words(query).some((w) => w.toLowerCase() === token.toLowerCase());
+}
+
+/**
+ * Turns a chip on or off: off removes its filter; on replaces any other filter of the same kind
+ * (only one date or one type at a time) and adds it at the end.
+ */
+export function toggleChip(query: string, token: string): string {
+  const on = hasChip(query, token);
+  const kept = words(query).filter((w) => (on ? w.toLowerCase() !== token.toLowerCase() : !w.toLowerCase().startsWith(keyOf(token))));
+  return on ? kept.join(" ") : [...kept, token].join(" ") + " ";
+}
