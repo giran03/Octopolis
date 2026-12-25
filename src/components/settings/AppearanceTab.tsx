@@ -308,6 +308,9 @@ export function AppearanceTab() {
             />
           </SettingRow>
         </Show>
+        <SettingRow label="Disable RTSS overlay" hint="Ask RivaTuner Statistics Server not to show its FPS and hardware overlay over this window.">
+          <Toggle label="Disable RTSS overlay" checked={settings.disableRtss()} onChange={(disableRtss) => settings.set({ disableRtss })} />
+        </SettingRow>
       </Section>
 
       <Section title="Icons" note="Applies to button and menu icons. File, folder and drive icons keep their own colors.">

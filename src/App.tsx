@@ -10,7 +10,7 @@ import { TooltipLayer } from "./components/Tooltip";
 import { trackDrags } from "./state/drag";
 import { isGoogleFont, loadGoogleFont } from "./lib/fonts";
 import { hideSidebarDetails, sidebarIconOnly, sidebarWidthForRowPx } from "./lib/sidebar";
-import { conflictingHook, detectEditors, errorText, explorerFailsafeTripped, startupMark, knownFolders, OPEN_PATHS_EVENT, openInExplorer, WIN_E_EVENT, winEClaim, winEReady, winEShown, resolvePath, setKeepInTray, setSummon, setWindowCorners, startupPaths, type KnownFolder } from "./lib/ipc";
+import { conflictingHook, detectEditors, errorText, explorerFailsafeTripped, startupMark, knownFolders, OPEN_PATHS_EVENT, openInExplorer, WIN_E_EVENT, winEClaim, winEReady, winEShown, resolvePath, setDisableRtss, setKeepInTray, setSummon, setWindowCorners, startupPaths, type KnownFolder } from "./lib/ipc";
 import { classifyTarget, THIS_PC } from "./lib/launch";
 import { afterPaint, handleWinE } from "./lib/winE";
 import { startShellWindows } from "./state/shellWindows";
@@ -174,16 +174,28 @@ export function App() {
   });
   // ...and every pane and tab, so "Where I left off" brings the whole session back.
   let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingSession: ReturnType<typeof workspace.snapshotLayout> | null = null;
   const flushSession = () => {
-    if (workspace.activePaneId() !== "none") saveJson(SESSION_KEY, workspace.snapshotLayout());
+    clearTimeout(sessionTimer);
+    if (pendingSession) {
+      saveJson(SESSION_KEY, pendingSession);
+      pendingSession = null;
+    } else if (workspace.activePaneId() !== "none") {
+      saveJson(SESSION_KEY, workspace.snapshotLayout());
+    }
   };
   createEffect(() => {
     if (workspace.activePaneId() === "none") return;
-    workspace.layout();
+    // Track layout AND every pane's tab list, active tab, paths and pin/color state.
+    pendingSession = workspace.snapshotLayout();
     clearTimeout(sessionTimer);
     sessionTimer = setTimeout(flushSession, 300);
   });
-  onCleanup(() => clearTimeout(sessionTimer));
+  window.addEventListener("pagehide", flushSession);
+  onCleanup(() => {
+    window.removeEventListener("pagehide", flushSession);
+    flushSession();
+  });
 
   // Startup budget: log when the first folder's rows are on screen.
   let markedFirstRows = false;
@@ -263,7 +275,26 @@ export function App() {
     const unlistenWinE = import("@tauri-apps/api/event")
       .then(({ listen }) =>
         listen<number>(WIN_E_EVENT, (e) =>
-          void ready.then(() => handleWinE(e.payload, { claim: winEClaim, open: () => openLaunchTargets([THIS_PC]), painted: afterPaint, shown: winEShown })).catch(() => undefined),
+          void ready.then(() =>
+            handleWinE(e.payload, {
+              claim: winEClaim,
+              open: async () => {
+                if (workspace.activeTab()) {
+                  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+                    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+                    const win = getCurrentWindow();
+                    await win.unminimize().catch(() => undefined);
+                    await win.show().catch(() => undefined);
+                    await win.setFocus().catch(() => undefined);
+                  }
+                  return;
+                }
+                await openLaunchTargets([THIS_PC]);
+              },
+              painted: afterPaint,
+              shown: winEShown,
+            }),
+          ).catch(() => undefined),
         ),
       )
       .catch(() => null);
@@ -287,13 +318,15 @@ export function App() {
     if (await explorerFailsafeTripped().catch(() => false)) {
       ui.toast("Octopolis didn't start properly twice, so folders open in File Explorer again. Turn it back on in Settings > General", undefined, 15000);
     }
-    const hook = await conflictingHook().catch(() => null);
-    if (hook) {
-      ui.toast(
-        `${hook} detected — exclude octopolis.exe and msedgewebview2.exe in RivaTuner Statistics Server (RTSS) or set Application detection level to None.`,
-        undefined,
-        15000,
-      );
+    if (!settings.disableRtss()) {
+      const hook = await conflictingHook().catch(() => null);
+      if (hook) {
+        ui.toast(
+          `${hook} detected — exclude octopolis.exe and msedgewebview2.exe in RivaTuner Statistics Server (RTSS) or set Application detection level to None.`,
+          undefined,
+          15000,
+        );
+      }
     }
     updater.start();
     rules.startScheduler();
@@ -313,6 +346,7 @@ export function App() {
   createEffect(() => void setKeepInTray(settings.keepInTray()).catch(() => undefined));
   createEffect(() => void setSummon(settings.summonKey()).catch(() => undefined));
   createEffect(() => void setWindowCorners(settings.windowCorners()).catch(() => undefined));
+  createEffect(() => void setDisableRtss(settings.disableRtss()).catch(() => undefined));
 
   return (
     <div class="app" classList={{ "no-sidebar": !settings.sidebarOpen() }} style={{ "--sidebar-w": `${sidebar.width()}px` }}>

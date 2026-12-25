@@ -302,50 +302,73 @@ fn remove_file(path: &Path, meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Walks the contents of `dir`, counting (and, when `delete`, removing) eligible files.
-fn walk(dir: &Path, pass: &Pass<'_>, top: bool) -> Tally {
+const MAX_WALK_DEPTH: usize = 64;
+
+/// Walks the contents of `dir` iteratively, counting (and, when `delete`, removing) eligible files.
+/// Iterative traversal avoids Windows thread stack overflows on deep cache trees.
+fn walk(root: &Path, pass: &Pass<'_>) -> Tally {
     let mut tally = Tally::default();
-    let Ok(read) = std::fs::read_dir(dir) else { return tally };
-    for entry in read.flatten() {
+    let mut stack: Vec<(PathBuf, usize, bool)> = vec![(root.to_path_buf(), 0, true)];
+    let mut dirs_to_remove: Vec<PathBuf> = Vec::new();
+
+    while let Some((dir, depth, top)) = stack.pop() {
         if pass.cancel.is_cancelled() {
             break;
         }
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if is_link(&meta) {
-            continue;
-        }
-        if meta.is_dir() {
-            // A name filter applies to files directly inside the folder only.
-            if pass.filter.is_some() {
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        for entry in read.flatten() {
+            if pass.cancel.is_cancelled() {
+                break;
+            }
+            // On Windows, `DirEntry::metadata()` reuses WIN32_FIND_DATA from
+            // `FindNextFileW` with zero extra syscalls (no CreateFileW per file).
+            let Ok(meta) = entry.metadata() else { continue };
+            if is_link(&meta) {
                 continue;
             }
-            tally.add(walk(&path, pass, false));
-            if pass.delete {
-                // Succeeds only when nothing is left inside.
-                let _ = std::fs::remove_dir(&path);
+            if meta.is_dir() {
+                // A name filter applies to files directly inside the top folder only.
+                if pass.filter.is_some() || depth >= MAX_WALK_DEPTH {
+                    continue;
+                }
+                let path = entry.path();
+                if pass.delete {
+                    dirs_to_remove.push(path.clone());
+                }
+                stack.push((path, depth + 1, false));
+                continue;
             }
-            continue;
-        }
-        if let Some(filter) = pass.filter
-            && (!top || !filter(&entry.file_name().to_string_lossy()))
-        {
-            continue;
-        }
-        if !old_enough(&meta, pass) {
-            tally.skipped += 1;
-            continue;
-        }
-        if pass.delete {
-            if remove_file(&path, &meta) {
+            if let Some(filter) = pass.filter
+                && (!top || !filter(&entry.file_name().to_string_lossy()))
+            {
+                continue;
+            }
+            if !old_enough(&meta, pass) {
+                tally.skipped += 1;
+                continue;
+            }
+            if pass.delete {
+                let path = entry.path();
+                if remove_file(&path, &meta) {
+                    tally.bytes += meta.len();
+                    tally.files += 1;
+                } else {
+                    tally.skipped += 1;
+                }
+            } else {
                 tally.bytes += meta.len();
                 tally.files += 1;
-            } else {
-                tally.skipped += 1;
             }
-        } else {
-            tally.bytes += meta.len();
-            tally.files += 1;
+        }
+    }
+
+    if pass.delete {
+        // Remove deepest directories first; succeeds only when empty.
+        for dir in dirs_to_remove.into_iter().rev() {
+            if pass.cancel.is_cancelled() {
+                break;
+            }
+            let _ = std::fs::remove_dir(&dir);
         }
     }
     tally
@@ -359,26 +382,337 @@ fn run_pass(cat: &Category, dirs: &Dirs, delete: bool, cancel: &CancelToken) -> 
         if !is_safe_root(&root) || !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
             continue;
         }
-        tally.add(walk(&root, &pass, true));
+        tally.add(walk(&root, &pass));
         folders.push(root);
     }
     (tally, folders)
 }
 
+/// Measures every category using a bounded worker pool and calls `on_report`
+/// once per finished category. Nothing is changed.
+pub fn scan_with_progress<F>(dirs: &Dirs, cancel: &CancelToken, on_report: F) -> Vec<CategoryReport>
+where
+    F: Fn(&CategoryReport) + Sync,
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    let cats = catalog();
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, CategoryReport)>> = Mutex::new(Vec::with_capacity(cats.len()));
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4)
+        .min(cats.len().max(1));
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let next_ref = &next;
+            let results_ref = &results;
+            let on_ref = &on_report;
+            s.spawn(move || {
+                loop {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(cat) = cats.get(idx) else { break };
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let (t, folders) = run_pass(cat, dirs, false, cancel);
+                        CategoryReport {
+                            id: cat.id,
+                            label: cat.label,
+                            note: cat.note,
+                            group: cat.group,
+                            admin: cat.admin,
+                            report_only: cat.report_only,
+                            bytes: t.bytes,
+                            files: t.files,
+                            folders,
+                        }
+                    }));
+                    let report = outcome.unwrap_or_else(|_| CategoryReport {
+                        id: cat.id,
+                        label: cat.label,
+                        note: cat.note,
+                        group: cat.group,
+                        admin: cat.admin,
+                        report_only: cat.report_only,
+                        bytes: 0,
+                        files: 0,
+                        folders: Vec::new(),
+                    });
+                    if !cancel.is_cancelled() {
+                        on_ref(&report);
+                    }
+                    results_ref.lock().unwrap_or_else(|e| e.into_inner()).push((idx, report));
+                }
+            });
+        }
+    });
+
+    let mut collected = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    collected.sort_by_key(|(idx, _)| *idx);
+    collected.into_iter().map(|(_, r)| r).collect()
+}
+
 /// Measures every category (in parallel). Nothing is changed.
 pub fn scan(dirs: &Dirs, cancel: &CancelToken) -> Vec<CategoryReport> {
+    scan_with_progress(dirs, cancel, |_| {})
+}
+
+/// A detected rebuildable project artifact folder (e.g. Rust `target/`, Node `node_modules/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectArtifact {
+    pub project: String,
+    pub kind: &'static str,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+const MAX_PROJECT_DEPTH: usize = 6;
+const SKIP_TOP_DIRS: &[&str] = &[
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "$recycle.bin",
+    "system volume information",
+    "perflogs",
+    "recovery",
+    "msocache",
+    "config.msi",
+];
+const SKIP_HOME_DIRS: &[&str] = &[
+    "appdata",
+    "onedrive",
+    "videos",
+    "music",
+    "pictures",
+    "downloads",
+    ".cargo",
+    ".rustup",
+    ".gradle",
+    ".npm",
+    ".nuget",
+    ".cache",
+    "links",
+    "saved games",
+    "contacts",
+    "favorites",
+    "searches",
+];
+
+fn has_file_ext(dir: &Path, exts: &[&str]) -> bool {
+    let Ok(read) = std::fs::read_dir(dir) else { return false };
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if exts.iter().any(|ext| lower.ends_with(ext)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the stack label when `dir` is a verified rebuildable project artifact
+/// (guarded by sibling marker files so unrelated folders are never matched).
+pub fn detect_artifact_kind(dir: &Path) -> Option<&'static str> {
+    let name = dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let parent = dir.parent()?;
+    match name.as_str() {
+        "target" if parent.join("Cargo.toml").is_file() => Some("Rust"),
+        "node_modules" if parent.join("package.json").is_file() => Some("Node"),
+        ".next" if parent.join("package.json").is_file() => Some("Next.js"),
+        ".nuxt" if parent.join("package.json").is_file() => Some("Nuxt"),
+        ".svelte-kit" if parent.join("package.json").is_file() => Some("SvelteKit"),
+        ".turbo" if parent.join("package.json").is_file() => Some("Turbo"),
+        "obj" | "bin" if has_file_ext(parent, &[".csproj", ".fsproj", ".vbproj"]) => Some(".NET"),
+        "build" if parent.join("build.gradle").is_file() || parent.join("build.gradle.kts").is_file() => Some("Gradle"),
+        "build" if dir.join("CMakeCache.txt").is_file() => Some("CMake"),
+        "__pycache__" if has_file_ext(parent, &[".py"]) => Some("Python"),
+        _ => None,
+    }
+}
+
+fn project_display_name(artifact_dir: &Path) -> String {
+    artifact_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| artifact_dir.to_string_lossy().into_owned())
+}
+
+fn is_skip_dir(name: &str, list: &[&str]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    list.iter().any(|&s| s == lower)
+}
+
+fn discover_in_root(root: &Path, is_home: bool, cancel: &CancelToken) -> Vec<(&'static str, PathBuf)> {
+    let mut found: Vec<(&'static str, PathBuf)> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize, bool)> = vec![(root.to_path_buf(), 0, is_home)];
+
+    while let Some((dir, depth, home_root)) = stack.pop() {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        for entry in read.flatten() {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_dir() || is_link(&meta) {
+                continue;
+            }
+            let fname = entry.file_name();
+            let fname_str = fname.to_string_lossy();
+            let lower = fname_str.to_ascii_lowercase();
+            if lower == ".git" || lower == ".hg" || lower == ".svn" || lower == "$recycle.bin" {
+                continue;
+            }
+            if depth == 0 && is_skip_dir(&lower, SKIP_TOP_DIRS) {
+                continue;
+            }
+            if home_root && depth == 0 && is_skip_dir(&lower, SKIP_HOME_DIRS) {
+                continue;
+            }
+            let path = entry.path();
+            if let Some(kind) = detect_artifact_kind(&path) {
+                found.push((kind, path));
+                continue;
+            }
+            if depth < MAX_PROJECT_DEPTH {
+                stack.push((path, depth + 1, false));
+            }
+        }
+    }
+    found
+}
+
+/// Scans `roots` iteratively (in parallel across roots) for marker-verified project build artifacts.
+/// Stops recursing once an artifact folder is matched so nested deps are skipped.
+pub fn scan_project_artifacts_in(roots: &[PathBuf], cancel: &CancelToken, home: Option<&Path>) -> Vec<ProjectArtifact> {
+    let valid_roots: Vec<(&PathBuf, bool)> = roots
+        .iter()
+        .filter(|p| p.is_dir())
+        .map(|p| (p, home.is_some_and(|h| h.eq(p.as_path()))))
+        .collect();
+
+    let found: Vec<(&'static str, PathBuf)> = if valid_roots.len() <= 1 {
+        valid_roots
+            .into_iter()
+            .flat_map(|(root, is_home)| discover_in_root(root, is_home, cancel))
+            .collect()
+    } else {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = valid_roots
+                .into_iter()
+                .map(|(root, is_home)| s.spawn(move || discover_in_root(root, is_home, cancel)))
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .flatten()
+                .collect()
+        })
+    };
+
+    if cancel.is_cancelled() || found.is_empty() {
+        return Vec::new();
+    }
+
+    // Measure matched artifact folders with the same bounded worker pool.
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<ProjectArtifact>> = Mutex::new(Vec::with_capacity(found.len()));
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4)
+        .min(found.len().max(1));
+
+    let pass = Pass { min_age: NO_AGE, filter: None, delete: false, now: SystemTime::now(), cancel };
     std::thread::scope(|s| {
-        let handles: Vec<_> = catalog()
-            .iter()
-            .map(|cat| {
-                s.spawn(move || {
-                    let (t, folders) = run_pass(cat, dirs, false, cancel);
-                    CategoryReport { id: cat.id, label: cat.label, note: cat.note, group: cat.group, admin: cat.admin, report_only: cat.report_only, bytes: t.bytes, files: t.files, folders }
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    })
+        for _ in 0..workers {
+            let found_ref = &found;
+            let next_ref = &next;
+            let results_ref = &results;
+            let pass_ref = &pass;
+            s.spawn(move || {
+                loop {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some((kind, path)) = found_ref.get(idx) else { break };
+                    let t = walk(path, pass_ref);
+                    if t.bytes > 0 {
+                        let art = ProjectArtifact {
+                            project: project_display_name(path),
+                            kind,
+                            path: path.clone(),
+                            bytes: t.bytes,
+                            files: t.files,
+                        };
+                        results_ref.lock().unwrap_or_else(|e| e.into_inner()).push(art);
+                    }
+                }
+            });
+        }
+    });
+
+    let mut out = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    out.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+    out
+}
+
+/// Scans the user's home folder and non-system fixed drives for rebuildable project artifacts.
+pub fn scan_project_artifacts(dirs: &Dirs, cancel: &CancelToken) -> Vec<ProjectArtifact> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = &dirs.home {
+        roots.push(home.clone());
+    }
+    let sys_drive = dirs
+        .system_drive
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_ascii_lowercase());
+    for drive in crate::shell::list_drives() {
+        if drive.kind != crate::shell::DriveKind::Fixed {
+            continue;
+        }
+        let d_lower = drive.root.to_string_lossy().to_ascii_lowercase();
+        if sys_drive.as_ref().is_some_and(|s| s == &d_lower) {
+            continue;
+        }
+        roots.push(drive.root);
+    }
+    scan_project_artifacts_in(&roots, cancel, dirs.home.as_deref())
+}
+
+/// Safely deletes only the given paths after re-verifying each one is a real,
+/// non-symlink, marker-verified project artifact directory.
+pub fn clean_project_artifacts(paths: &[String], cancel: &CancelToken) -> (Tally, Vec<String>) {
+    let mut total = Tally::default();
+    let mut errors = Vec::new();
+    let pass = Pass { min_age: NO_AGE, filter: None, delete: true, now: SystemTime::now(), cancel };
+    for raw in paths {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let path = PathBuf::from(raw);
+        if !is_safe_root(&path)
+            || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m))
+            || detect_artifact_kind(&path).is_none()
+        {
+            errors.push(format!("Skipped unrecognized folder: {raw}"));
+            continue;
+        }
+        total.add(walk(&path, &pass));
+        let _ = std::fs::remove_dir(&path);
+    }
+    (total, errors)
 }
 
 /// Removes the contents of the given non-admin categories. Unknown, admin-only and report-only ids are ignored.
@@ -574,6 +908,35 @@ mod tests {
         let script = admin_script(&["windows-update".into(), "evil'; Remove-Item C:\\ -Recurse".into(), "user-temp".into()], &dirs_in(&base));
         assert!(script.contains("wuauserv") && script.contains("SoftwareDistribution"));
         assert!(!script.contains("evil") && !script.contains("Remove-Item C:"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn detects_and_cleans_verified_project_artifacts_only() {
+        let base = scratch("projects");
+        let rust_proj = base.join("my-rust-app");
+        let rust_target = rust_proj.join("target");
+        fs::create_dir_all(rust_target.join("debug")).unwrap();
+        fs::write(rust_proj.join("Cargo.toml"), "[package]\nname = \"demo\"").unwrap();
+        fs::write(rust_target.join("debug").join("bin"), vec![1u8; 120]).unwrap();
+
+        let fake_target = base.join("not-a-project").join("target");
+        fs::create_dir_all(&fake_target).unwrap();
+        fs::write(fake_target.join("keep.txt"), b"keep").unwrap();
+
+        let cancel = CancelToken::default();
+        let found = scan_project_artifacts_in(std::slice::from_ref(&base), &cancel, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, "Rust");
+        assert_eq!(found[0].project, "my-rust-app");
+        assert_eq!(found[0].bytes, 120);
+
+        let (t, errs) = clean_project_artifacts(&[rust_target.to_string_lossy().into_owned(), fake_target.to_string_lossy().into_owned()], &cancel);
+        assert_eq!(t.bytes, 120);
+        assert_eq!(t.files, 1);
+        assert_eq!(errs.len(), 1);
+        assert!(!rust_target.exists());
+        assert!(fake_target.join("keep.txt").exists());
         let _ = fs::remove_dir_all(base);
     }
 

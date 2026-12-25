@@ -86,5 +86,11 @@ export const updater = createRoot(() => {
     setInterval(tick, TICK_MS);
   }
 
-  return { status, configured, check: () => check(true), run, start, busy };
+  /** Dev-only helper to force the updater into any UI state without hitting GitHub. */
+  function simulateStatus(next: UpdateStatus) {
+    if (!import.meta.env.DEV) return;
+    setStatus(next);
+  }
+
+  return { status, configured, check: () => check(true), run, start, busy, simulateStatus };
 });

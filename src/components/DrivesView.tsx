@@ -2,11 +2,11 @@
 import { createResource, For, onCleanup, onMount, Show } from "solid-js";
 import * as A from "../actions";
 import { formatSize } from "../lib/format";
-import { disconnectNetworkDrive, errorText, knownFolders, listDrives, mapNetworkDrive, wslDistros, type Drive } from "../lib/ipc";
+import { disconnectNetworkDrive, errorText, knownFolders, listDrives, listPortableDevices, mapNetworkDrive, openPortableDevice, wslDistros, type Drive, type PortableDevice } from "../lib/ipc";
 import { baseName } from "../lib/paths";
 import type { TabModel } from "../state/tab";
 import { ui, type MenuEntry } from "../state/ui";
-import { Glyph, IconDiskSpace, IconDrive, PathIcon } from "./Icons";
+import { Glyph, IconDiskSpace, IconDrive, PathIcon, SegoeGlyph } from "./Icons";
 
 const ejectable = (d: Drive) => d.kind === "removable" || d.kind === "optical";
 
@@ -15,11 +15,13 @@ const kindBadge = (kind: Drive["kind"]) =>
 
 export function DrivesView(props: { tab: TabModel }) {
   const [drives, { refetch: refetchDrives }] = createResource(() => listDrives().catch(() => [] as Drive[]));
+  const [devices, { refetch: refetchDevices }] = createResource(() => listPortableDevices().catch(() => [] as PortableDevice[]));
   const [distros, { refetch: refetchDistros }] = createResource(() => wslDistros().catch(() => [] as string[]));
   const [folders] = createResource(() => knownFolders().catch(() => []));
 
   const refreshAll = () => {
     void refetchDrives();
+    void refetchDevices();
     void refetchDistros();
   };
 
@@ -147,6 +149,37 @@ export function DrivesView(props: { tab: TabModel }) {
           </For>
         </div>
       </div>
+
+      <Show when={(devices() ?? []).length > 0}>
+        <div class="drives-section">
+          <div class="drives-head">
+            <h2 class="drives-title">Portable devices</h2>
+            <span class="drives-count muted small">{devices()!.length}</span>
+          </div>
+          <div class="drives-grid">
+            <For each={devices() ?? []}>
+              {(dev) => (
+                <button
+                  class="drive-card"
+                  title="Opens this device in File Explorer"
+                  onClick={() => void openPortableDevice(dev.parsingName).catch((err) => ui.toast(`Couldn't open ${dev.name}: ${errorText(err)}`))}
+                >
+                  <span class="drive-card-icon">
+                    <SegoeGlyph code="E8EA" size={32} />
+                  </span>
+                  <span class="drive-card-body">
+                    <span class="drive-card-top">
+                      <span class="drive-card-name">{dev.name}</span>
+                      <span class="drive-card-badge">MTP</span>
+                    </span>
+                    <span class="drive-card-meta muted small">Portable device · Opens in File Explorer</span>
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
 
       <Show when={(distros() ?? []).length > 0}>
         <div class="drives-section">

@@ -1,6 +1,36 @@
 # Changelog
 
-## [0.1.8] - Unreleased
+## [0.1.8] - 2026-12-26
+
+### Added
+
+- **Full HTML webpage preview**: HTML files now open as rendered webpages alongside a **Code** toggle, served safely in an isolated sandbox with local stylesheets, images, fonts, and scripts (plus a **JS** toggle to turn scripts on or off).
+- **Richer Markdown and document previews**: Markdown previews add a **Preview / Source** switch, a collapsible heading **Outline**, word count, GitHub-style README layout tags (centered blocks, dark/light pictures, details/summary, key caps) with local relative images, and improved table styling. Code, text, HTML code, and Markdown previews also include **Ctrl+F** live find (with match count, case sensitivity, and next/previous navigation) and a remembered **Wrap** toggle.
+- **Table row filtering**: CSV, TSV, and JSON Lines previews include a quick filter bar to narrow rows as you type.
+- **Portable device detection**: Plugged-in smartphones, tablets, and cameras (MTP/PTP devices without a drive letter) now appear under **This PC → Portable devices** and open directly in File Explorer.
+- **Project build artifact cleanup**: **Free up space** now detects rebuildable project folders across your home folder and fixed drives (Rust, Node, Next.js, Nuxt, SvelteKit, Turbo, .NET, Gradle, CMake, and Python), grouped by root project folder with separate checkboxes, an amber partial-selection indicator, search filtering, and live scanning progress.
+- **Update status pill in the title bar**: Active update states (**Checking**, **Update available**, **Downloading**, **Update ready**, **Installing**, **Update failed**) now show a colored pill beside the window controls that opens **Settings → Updates**.
+- **Disable RTSS overlay setting**: Added a **Disable RTSS overlay** toggle in **Settings → Appearance** (on by default) to ask RivaTuner Statistics Server not to hook or warn over Octopolis.
+- **Hide/show Git diff in previews**: Added a remembered **Hide / Show** toggle for **Changes since the last commit** in the Inspector.
+- **Double-click divider to center**: Double-clicking any split-pane divider now evenly centers its neighboring panes.
+
+### Changed
+
+- **Start folder defaults to Where I left off**: Opening Octopolis now restores your last open panes and tabs by default, falling back to your user folder only when no saved session exists.
+- **Go to folder shortcut**: Changed the default shortcut for **Go to folder…** from `Ctrl+P` to `Ctrl+K`, and moved **Keyboard shortcuts** to `Ctrl+/`.
+- **Win+E keeps your open tabs**: Pressing `Win+E` while Octopolis already has tabs open brings the active window to the front instead of creating a new tab.
+- **Faster Free up space scanning**: Scans now run with a bounded worker pool, faster folder enumeration, live per-category streaming, row spinners, and a determinate progress bar. The primary button displays **Scanning…** while measuring.
+
+### Fixed
+
+- **Free up space crash on deep folders**: Prevented silent crashes when scanning deeply nested cache trees.
+- **Project artifact checkboxes**: Fixed child checkboxes inside **Free up space → Project build artifacts** so individual projects can be checked and unchecked reliably.
+- **Custom folder icon scaling**: Scaled and vertically centered custom emoji folder icons to match shell folder icons in Tiles and Grid views.
+- **Tab strip scrollbar clipping**: Stopped the horizontal scrollbar from squeezing tabs vertically when tabs overflow; vertical wheel scrolling now scrolls through overflowing tabs.
+- **Drag-hover overlap and flicker**: Fixed the `"Move here"` / `"Copy here"` preview row bleeding over rows behind it and flickering during drag hover.
+- **Folder listing DataView error**: Handled alternate binary payload shapes when opening folders so `"First argument to DataView constructor must be an ArrayBuffer"` no longer blocks opening folders like Pictures.
+- **Session restore reliability**: Ensured tab switches, folder navigations, opens/closes, and pin/color changes are saved for **Where I left off**.
+- **RTSS warning suppression**: Suppressed the startup RTSS hook warning when **Disable RTSS overlay** is enabled.
 
 ## [0.1.7] - 2026-12-08
 

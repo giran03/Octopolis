@@ -25,6 +25,7 @@ describe("PowerBar settings search", () => {
 
   it("includes every settings tab in the index", () => {
     const tabs = SETTINGS_INDEX.filter((s) => s.isTab).map((s) => s.tab);
-    expect(tabs).toEqual(["general", "appearance", "shortcuts", "advanced", "updates", "about"]);
+    const expected = ["general", "appearance", "shortcuts", "advanced", "updates", "about", ...(import.meta.env.DEV ? ["dev"] : [])];
+    expect(tabs).toEqual(expected);
   });
 });

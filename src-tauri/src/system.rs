@@ -175,6 +175,118 @@ pub fn set_window_corners(window: tauri::WebviewWindow, mode: String) -> Result<
     Ok(())
 }
 
+/// Updates an RTSS profile `.cfg` text so `[Hooking] EnableHooking` matches `disable`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn rtss_profile_text(existing: Option<&str>, disable: bool) -> Option<String> {
+    const MARKER: &str = "; Managed by Octopolis";
+    let desired = if disable { "0" } else { "1" };
+    match existing {
+        None if disable => Some(format!("{MARKER}\r\n[Hooking]\r\nEnableHooking=0\r\n")),
+        None => None,
+        Some(text) if !disable && text.trim_start().starts_with(MARKER) => None, // signal caller to remove
+        Some(text) => {
+            let mut in_hooking = false;
+            let mut replaced = false;
+            let mut out = Vec::new();
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with('[') && t.ends_with(']') {
+                    if in_hooking && !replaced {
+                        out.push(format!("EnableHooking={desired}"));
+                        replaced = true;
+                    }
+                    in_hooking = t.eq_ignore_ascii_case("[Hooking]");
+                    out.push(line.to_string());
+                    continue;
+                }
+                if in_hooking {
+                    if let Some((k, _)) = t.split_once('=')
+                        && k.trim().eq_ignore_ascii_case("EnableHooking")
+                    {
+                        out.push(format!("EnableHooking={desired}"));
+                        replaced = true;
+                        continue;
+                    }
+                }
+                out.push(line.to_string());
+            }
+            if !replaced {
+                if !in_hooking {
+                    out.push("[Hooking]".to_string());
+                }
+                out.push(format!("EnableHooking={desired}"));
+            }
+            Some(format!("{}\r\n", out.join("\r\n")))
+        }
+    }
+}
+
+/// Best-effort: asks RivaTuner Statistics Server not to hook or draw its overlay over this app
+/// by writing `EnableHooking=0` into RTSS's per-executable profile when writable.
+#[tauri::command]
+pub fn set_disable_rtss(on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe_name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let Some(exe_name) = exe_name else {
+            return Ok(());
+        };
+        let candidates = [
+            std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+        ];
+        let Some(profiles_dir) = candidates
+            .into_iter()
+            .flatten()
+            .map(|p| p.join("RivaTuner Statistics Server").join("Profiles"))
+            .find(|p| p.is_dir())
+        else {
+            return Ok(());
+        };
+        let cfg_path = profiles_dir.join(format!("{exe_name}.cfg"));
+        let existing = std::fs::read_to_string(&cfg_path).ok();
+        match rtss_profile_text(existing.as_deref(), on) {
+            Some(content) => {
+                if let Err(e) = std::fs::write(&cfg_path, content) {
+                    crate::diag::write("warn", &format!("rtss: could not update {}: {e}", cfg_path.display()));
+                }
+            }
+            None if !on && existing.is_some() => {
+                if let Err(e) = std::fs::remove_file(&cfg_path) {
+                    crate::diag::write("warn", &format!("rtss: could not remove {}: {e}", cfg_path.display()));
+                }
+            }
+            None => {}
+        }
+    }
+    let _ = on;
+    Ok(())
+}
+
+#[cfg(test)]
+mod rtss_tests {
+    use super::rtss_profile_text;
+
+    #[test]
+    fn creates_updates_and_clears_rtss_profile() {
+        let created = rtss_profile_text(None, true).unwrap();
+        assert!(created.contains("[Hooking]"));
+        assert!(created.contains("EnableHooking=0"));
+        assert_eq!(rtss_profile_text(Some(&created), false), None);
+
+        let existing = "[Settings]\r\nEnable=1\r\n[Hooking]\r\nEnableHooking=1\r\n";
+        let disabled = rtss_profile_text(Some(existing), true).unwrap();
+        assert!(disabled.contains("Enable=1"));
+        assert!(disabled.contains("EnableHooking=0"));
+        assert!(!disabled.contains("EnableHooking=1"));
+
+        let reenabled = rtss_profile_text(Some(&disabled), false).unwrap();
+        assert!(reenabled.contains("EnableHooking=1"));
+    }
+}
+
 /// Puts files on the Windows clipboard; returns the clipboard's sequence
 /// number afterwards, so the UI can tell later whether it is still current.
 #[tauri::command]
@@ -666,6 +778,36 @@ pub async fn list_drives() -> Result<Vec<DriveDto>, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableDeviceDto {
+    name: String,
+    parsing_name: String,
+}
+
+/// Lists plugged-in portable devices (smartphones, tablets, cameras) exposed
+/// under "This PC" without a drive letter (MTP/PTP/WPD).
+#[tauri::command]
+pub async fn list_portable_devices() -> Result<Vec<PortableDeviceDto>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        shell::list_portable_devices()
+            .into_iter()
+            .map(|d| PortableDeviceDto {
+                name: d.name,
+                parsing_name: d.parsing_name,
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Opens a portable device in File Explorer via its Shell parsing name.
+#[tauri::command]
+pub fn open_portable_device(parsing_name: String) -> Result<(), String> {
+    shell::open_portable_device(&parsing_name).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]

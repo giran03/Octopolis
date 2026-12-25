@@ -8,6 +8,7 @@ import { Glyph, IconClose } from "../Icons";
 import { AboutTab } from "./AboutTab";
 import { AdvancedTab } from "./AdvancedTab";
 import { AppearanceTab } from "./AppearanceTab";
+import { DevTab } from "./DevTab";
 import { GeneralTab } from "./GeneralTab";
 import { ShortcutsTab } from "./ShortcutsTab";
 import { UpdatesTab } from "./UpdatesTab";
@@ -19,9 +20,18 @@ const TABS: readonly { readonly id: SettingsTab; readonly label: string; readonl
   { id: "advanced", label: "Advanced", code: "E9E9" },
   { id: "updates", label: "Updates", code: "E895" },
   { id: "about", label: "About", code: "E946" },
+  ...(import.meta.env.DEV ? [{ id: "dev" as const, label: "Dev", code: "E756" }] : []),
 ];
 
-const PANELS: Record<SettingsTab, Component> = { general: GeneralTab, appearance: AppearanceTab, shortcuts: ShortcutsTab, advanced: AdvancedTab, updates: UpdatesTab, about: AboutTab };
+const PANELS: Partial<Record<SettingsTab, Component>> = {
+  general: GeneralTab,
+  appearance: AppearanceTab,
+  shortcuts: ShortcutsTab,
+  advanced: AdvancedTab,
+  updates: UpdatesTab,
+  about: AboutTab,
+  ...(import.meta.env.DEV ? { dev: DevTab } : {}),
+};
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
 
@@ -281,6 +291,9 @@ export function SettingsModal() {
               </Match>
               <Match when={tab() === "about"}>
                 <AboutTab />
+              </Match>
+              <Match when={import.meta.env.DEV && tab() === "dev"}>
+                <DevTab />
               </Match>
             </Switch>
             </Show>

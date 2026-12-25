@@ -18,8 +18,9 @@ import { loadCachedThumb, peekThumb, thumbCacheKey, VIDEO_THUMB_PX } from "../st
 import { ui } from "../state/ui";
 import { workspace } from "../state/workspace";
 import { IconClose, IconCopy, IconInfo, MaterialIcon } from "./Icons";
-import { FontView, TableView, TextDetails } from "./Previews";
+import { CodeView, FontView, HtmlView, MarkdownView, PlainTextView, TableView, TextDetails } from "./Previews";
 import { ImageViewer } from "./ImageViewer";
+import { isHtmlPreview } from "../lib/previewFind";
 import { Segmented, type Option } from "./settings/controls";
 import { keybindings } from "../state/keybindings";
 
@@ -30,8 +31,6 @@ const VIDEO_MODES: readonly Option<VideoMode>[] = [
 ];
 
 const DEBOUNCE_MS = 110;
-/** Rendering more lines than this at once makes the panel sluggish. */
-const MAX_CODE_LINES = 4000;
 const MAX_DRAWN_TRIANGLES = 40_000;
 
 const MIME: Record<string, string> = {
@@ -228,6 +227,11 @@ export function Inspector() {
   };
 
   const isMediaViewer = () => preview()?.kind === "image" || preview()?.kind === "svg" || preview()?.kind === "video";
+  const isDocViewer = () => {
+    const p = preview();
+    return p?.kind === "markdown" || p?.kind === "code" || p?.kind === "text";
+  };
+  const isFlushBody = () => isMediaViewer() || isDocViewer();
 
   const videoMetadataRows = (t: Target, p: Preview): [string, string][] => {
     const rows: [string, string][] = [];
@@ -336,25 +340,34 @@ export function Inspector() {
           </div>
         )}
       </Show>
-      <div class="inspector-body" classList={{ "inspector-body-flush": isMediaViewer() }} onClick={onLinkClick}>
+      <div class="inspector-body" classList={{ "inspector-body-flush": isFlushBody() }} onClick={onLinkClick}>
         <Show when={target() && !target()!.dir && contentTerm(workspace.activeTab()?.search()?.query ?? "")}>
           {(term) => <ContentMatches path={target()!.path} term={term()} />}
         </Show>
         <Show when={target() && !target()!.dir && gitChanged(target()!.name)}>
-          <GitDiff path={target()!.path} />
+          <div classList={{ "inspector-pad-x": isDocViewer() }}>
+            <GitDiff path={target()!.path} />
+          </div>
         </Show>
         <Show when={error()}>{(e) => <p class="error-text">{e()}</p>}</Show>
         <Show when={target()?.dir && target()} keyed>
           {(t) => <ThumbImage path={t.path} />}
         </Show>
         <Show when={target() && ["text", "code", "markdown", "table"].includes(preview()?.kind ?? "") && (preview()?.details.length ?? 0) > 0}>
-          <TextDetails path={target()!.path} details={preview()!.details} />
+          <div classList={{ "inspector-pad-x": isDocViewer() }}>
+            <TextDetails path={target()!.path} details={preview()!.details} />
+          </div>
         </Show>
         <Show when={preview()} keyed>
           {(p) => (
             <Switch>
+              <Match when={isHtmlPreview(p.kind, p.lang, target()?.name) && p.text !== null && target()}>
+                <HtmlView path={target()!.path} text={p.text!} lines={p.lines} title={target()!.name} />
+              </Match>
               <Match when={p.kind === "code" && p.lines}>{(lines) => <CodeView lines={lines()} />}</Match>
-              <Match when={p.kind === "markdown" && p.html}>{(html) => <article class="md" innerHTML={html()} />}</Match>
+              <Match when={p.kind === "markdown" && p.html && target()}>
+                <MarkdownView path={target()!.path} html={p.html!} source={p.text} />
+              </Match>
               <Match when={p.kind === "table" && p.text !== null && target()}>
                 <TableView name={target()!.name} text={p.text!} truncated={p.truncated} />
               </Match>
@@ -362,7 +375,7 @@ export function Inspector() {
                 <FontView path={target()!.path} name={target()!.name} data={bytes()!} />
               </Match>
               <Match when={(p.kind === "text" || p.kind === "code") && p.text !== null}>
-                <pre class="plain">{p.text}</pre>
+                <PlainTextView text={p.text!} />
               </Match>
               <Match when={p.kind === "binary" && p.hex}>{(hex) => <pre class="plain hex">{hex()}</pre>}</Match>
               <Match when={(p.kind === "image" || p.kind === "svg") && blobUrl() && target()}>
@@ -630,14 +643,27 @@ function GitDiff(props: { path: string }) {
   };
   return (
     <Show when={diff()}>
-      <section class="git-diff" aria-label="Changes since the last commit">
-        <h3 class="small muted">Changes since the last commit</h3>
-        <Show when={!diff()!.startsWith("!")} fallback={<p class="muted small">{diff()!.slice(1)}</p>}>
-          <div class="code">
-            <For each={lines()}>
-              {(l) => <div class="code-line" classList={{ "diff-add": l.startsWith("+"), "diff-del": l.startsWith("-"), "diff-hunk": l.startsWith("@@") }}>{l || " "}</div>}
-            </For>
-          </div>
+      <section class="git-diff" classList={{ collapsed: !inspector.showGitDiff() }} aria-label="Changes since the last commit">
+        <div class="git-diff-head">
+          <h3 class="small muted">Changes since the last commit</h3>
+          <button
+            class="link-btn small"
+            aria-expanded={inspector.showGitDiff()}
+            onClick={inspector.toggleGitDiff}
+          >
+            {inspector.showGitDiff() ? "Hide" : "Show"}
+          </button>
+        </div>
+        <Show when={inspector.showGitDiff()}>
+          <Show when={!diff()!.startsWith("!")} fallback={<p class="muted small">{diff()!.slice(1)}</p>}>
+            <div class="git-diff-scroll">
+              <div class="code">
+                <For each={lines()}>
+                  {(l) => <div class="code-line" classList={{ "diff-add": l.startsWith("+"), "diff-del": l.startsWith("-"), "diff-hunk": l.startsWith("@@") }}>{l || " "}</div>}
+                </For>
+              </div>
+            </div>
+          </Show>
         </Show>
       </section>
     </Show>
@@ -675,19 +701,6 @@ function ContentMatches(props: { path: string; term: string }) {
         </For>
       </section>
     </Show>
-  );
-}
-
-function CodeView(props: { lines: string[] }) {
-  const shown = () => props.lines.slice(0, MAX_CODE_LINES);
-
-  return (
-    <div class="code">
-      <For each={shown()}>{(html) => <div class="code-line" innerHTML={html || " "} />}</For>
-      <Show when={props.lines.length > MAX_CODE_LINES}>
-        <div class="muted small">{(props.lines.length - MAX_CODE_LINES).toLocaleString()} more lines not shown</div>
-      </Show>
-    </div>
   );
 }
 

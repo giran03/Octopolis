@@ -23,10 +23,10 @@ describe("generated guide data", () => {
     expect(new Set(list.map((c) => c.id)).size).toBe(list.length);
     const categories = /export type Category = ([^;]+);/.exec(commandsSrc)![1].match(/"([^"]+)"/g)!.map((s) => s.slice(1, -1));
     for (const c of list) expect(categories).toContain(c.category);
-    expect(list.find((c) => c.id === "palette.go")).toMatchObject({ title: "Go to folder…", keys: ["ctrl+p"] });
+    expect(list.find((c) => c.id === "palette.go")).toMatchObject({ title: "Go to folder…", keys: ["ctrl+k"] });
     expect(list.find((c) => c.id === "file.undo")?.keys).toEqual(["ctrl+z"]);
     expect(list.find((c) => c.id === "file.copy")?.vimKeys).toEqual(["y y"]);
-    expect(list.find((c) => c.id === "app.shortcuts")?.keys).toEqual(["ctrl+k ctrl+s"]);
+    expect(list.find((c) => c.id === "app.shortcuts")?.keys).toEqual(["ctrl+/"]);
   });
 
   it("matches the app's themes, families, palette modes and Auto view limits exactly", () => {

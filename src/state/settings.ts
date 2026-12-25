@@ -113,6 +113,8 @@ interface Settings {
   windowControls: WindowControlsStyle;
   /** Side of the titlebar for macOS traffic lights. */
   windowControlsSide: WindowControlsSide;
+  /** Ask RivaTuner Statistics Server not to show its overlay over this window. */
+  disableRtss: boolean;
 }
 
 export const ROW_MIN = 18;
@@ -128,7 +130,7 @@ export type TerminalShell = "powershell" | "pwsh" | "cmd";
 export type MotionPref = "system" | "reduce" | "full";
 export type UpdateMode = "off" | "notify" | "auto";
 
-const DEFAULTS: Settings = { showHidden: false, sidebarOpen: true, vimMode: false, inspectorOpen: false, verifyCopies: false, speedLimit: null, terminalOpen: false, terminalSync: true, showCommits: false, theme: "Midnight", customThemes: [], systemLight: "", systemDark: "", accent: null, uiScale: 100, density: "normal", densityRow: 0, pinnedActions: [], startFolder: "home", startPath: "", confirmRecycle: true, autoFolderSizes: true, showThumbnails: true, shellIcons: true, terminalShell: "powershell", motion: "system", tooltips: true, tooltipDelayMs: 700, showHints: true, shelfAutoOpen: true, showPinned: true, showRecent: true, sidebarNamesOnly: false, updateMode: "auto", lastUpdateCheck: 0, keepInTray: false, summonKey: "off", dialogAssist: false, dialogAssistExclude: "", catchExplorer: false, catchWinE: true, fileColumns: ["modified", "type", "size"], columnWidths: {}, hideGitIgnored: false, editorPath: "", editorOpensText: false, iconWeight: 200, showExtensions: true, autoView: true, confirmMoveFolders: false, iconScale: 100, uiFont: "", googleFonts: false, welcomeSeen: false, lastSeenVersion: "", iconFill: false, iconStyle: "outlined", notifyDone: true, keepAwake: true, bentoHideNames: true, bentoShowTags: true, dragPreview: true, transferMotion: true, windowCorners: "system", windowControls: "macos", windowControlsSide: "right" };
+const DEFAULTS: Settings = { showHidden: false, sidebarOpen: true, vimMode: false, inspectorOpen: false, verifyCopies: false, speedLimit: null, terminalOpen: false, terminalSync: true, showCommits: false, theme: "Midnight", customThemes: [], systemLight: "", systemDark: "", accent: null, uiScale: 100, density: "normal", densityRow: 0, pinnedActions: [], startFolder: "last", startPath: "", confirmRecycle: true, autoFolderSizes: true, showThumbnails: true, shellIcons: true, terminalShell: "powershell", motion: "system", tooltips: true, tooltipDelayMs: 700, showHints: true, shelfAutoOpen: true, showPinned: true, showRecent: true, sidebarNamesOnly: false, updateMode: "auto", lastUpdateCheck: 0, keepInTray: false, summonKey: "off", dialogAssist: false, dialogAssistExclude: "", catchExplorer: false, catchWinE: true, fileColumns: ["modified", "type", "size"], columnWidths: {}, hideGitIgnored: false, editorPath: "", editorOpensText: false, iconWeight: 200, showExtensions: true, autoView: true, confirmMoveFolders: false, iconScale: 100, uiFont: "", googleFonts: false, welcomeSeen: false, lastSeenVersion: "", iconFill: false, iconStyle: "outlined", notifyDone: true, keepAwake: true, bentoHideNames: true, bentoShowTags: true, dragPreview: true, transferMotion: true, windowCorners: "system", windowControls: "macos", windowControlsSide: "right", disableRtss: true };
 
 export const SETTING_DEFAULTS: Readonly<Settings> = DEFAULTS;
 
@@ -250,6 +252,7 @@ export const settings = createRoot(() => {
     windowCorners: () => value.windowCorners,
     windowControls: () => value.windowControls,
     windowControlsSide: () => value.windowControlsSide,
+    disableRtss: () => value.disableRtss,
     /** Updates any settings at once; unknown keys and wrongly typed values are ignored. */
     set: (patch: Partial<Settings>) => update(sanitizeSettings(patch)),
     /** Every setting back to a fresh install's. */

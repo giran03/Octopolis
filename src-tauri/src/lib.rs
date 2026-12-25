@@ -8,6 +8,7 @@ mod icon_cmd;
 mod launch;
 mod listing;
 mod ops_cmd;
+mod preview_proto;
 mod search_cmd;
 mod shellwin_cmd;
 mod system;
@@ -90,7 +91,12 @@ pub fn run() {
         .manage(tools_cmd::ScanState::default())
         .manage(tools_cmd::TagsState::default())
         .manage(ops_cmd::OpsState::default())
+        .manage(preview_proto::PreviewProtoState::default())
         .manage(watch::WatchState::default())
+        .register_asynchronous_uri_scheme_protocol("octopreview", |ctx, request, responder| {
+            let state = ctx.app_handle().state::<preview_proto::PreviewProtoState>();
+            preview_proto::handle_request(&state, request.uri().path(), responder);
+        })
         .manage(search_cmd::SearchState::default())
         .manage(cache_cmd::CacheState::default())
         .manage(fonts_cmd::FontsState::default())
@@ -146,6 +152,7 @@ pub fn run() {
             ops_cmd::restore_recycled,
             ops_cmd::remove_empty_dir,
             tools_cmd::preview_file,
+            preview_proto::preview_url,
             tools_cmd::read_bytes,
             tools_cmd::extract_and_open,
             tools_cmd::thumbnail,
@@ -212,6 +219,7 @@ pub fn run() {
             system::open_in_editor,
             system::open_in_editor_many,
             system::set_window_corners,
+            system::set_disable_rtss,
             system::open_paths,
             system::detect_editors,
             system::open_terminal_here,
@@ -256,6 +264,8 @@ pub fn run() {
             system::clipboard_clear,
             system::paste_clipboard_as_file,
             system::list_drives,
+            system::list_portable_devices,
+            system::open_portable_device,
             system::known_folders,
             system::folder_icon_styles,
             system::system_icon_catalog,

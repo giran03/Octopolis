@@ -1,6 +1,6 @@
 // Panes (each with tabs) arranged in a split layout tree.
 import { batch, createRoot, createSignal, type Accessor } from "solid-js";
-import { edgeSplit, leaf, leaves, removePane, resizeSplit, splitPane, type Direction, type Edge, type LayoutNode } from "../lib/layout";
+import { centerSplit, edgeSplit, leaf, leaves, removePane, resizeSplit, splitPane, type Direction, type Edge, type LayoutNode } from "../lib/layout";
 import type { Preset, PresetPane } from "../lib/session";
 import { isDir, indexOfName } from "../lib/listing";
 import { ALL_DRIVES_PATH, baseName, isDrivesPath, parentPath, samePath } from "../lib/paths";
@@ -436,5 +436,6 @@ export const workspace = createRoot(() => {
     toggleSynced: () => setSynced((s) => !s),
     focusPane: setActivePaneId,
     resize: (path: readonly number[], index: number, delta: number) => setLayout((t) => resizeSplit(t, path, index, delta)),
+    centerDivider: (path: readonly number[], index: number) => setLayout((t) => centerSplit(t, path, index)),
   };
 });

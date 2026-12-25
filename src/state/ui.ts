@@ -2,7 +2,7 @@
 import { createRoot, createSignal } from "solid-js";
 import type { NameConflict, Resolution } from "../lib/conflicts";
 
-export type SettingsTab = "general" | "appearance" | "shortcuts" | "advanced" | "updates" | "about";
+export type SettingsTab = "general" | "appearance" | "shortcuts" | "advanced" | "updates" | "about" | "dev";
 
 export interface MenuItem {
   readonly label: string;

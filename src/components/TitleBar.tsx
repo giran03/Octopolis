@@ -3,6 +3,7 @@ import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { parentPath } from "../lib/paths";
 import { settings } from "../state/settings";
 import { ui } from "../state/ui";
+import { updater } from "../state/updater";
 import { workspace } from "../state/workspace";
 import { AppMark, Glyph, IconSearch } from "./Icons";
 import { keybindings } from "../state/keybindings";
@@ -37,6 +38,26 @@ export function TitleBar() {
 
   const isMac = () => settings.windowControls() === "macos";
   const macSide = () => settings.windowControlsSide();
+
+  const updatePill = (): { label: string; tone: "info" | "good" | "bad" | "neutral"; spin?: boolean; tip: string } | null => {
+    const s = updater.status();
+    switch (s.kind) {
+      case "checking":
+        return { label: "Checking…", tone: "neutral", spin: true, tip: "Checking for updates" };
+      case "available":
+        return { label: `Update ${s.release.version}`, tone: "info", tip: `Octopolis ${s.release.version} is available — click to open Updates` };
+      case "downloading":
+        return { label: "Downloading…", tone: "info", spin: true, tip: `Downloading Octopolis ${s.release.version}` };
+      case "ready":
+        return { label: "Update ready", tone: "good", tip: `Octopolis ${s.release.version} is ready — click to install and restart` };
+      case "installing":
+        return { label: "Installing…", tone: "good", spin: true, tip: `Installing Octopolis ${s.release.version}` };
+      case "failed":
+        return { label: "Update failed", tone: "bad", tip: s.message };
+      default:
+        return null;
+    }
+  };
 
   const TrafficLights = (p: { right?: boolean }) => (
     <div class="tb-traffic" classList={{ "tb-traffic-right": p.right }} role="group" aria-label="Window controls">
@@ -85,10 +106,25 @@ export function TitleBar() {
             <span class="tb-pill-leaf">{place()}</span>
           </Show>
         </span>
-        <kbd>Ctrl P</kbd>
+        <kbd>{keybindings.keyOf("palette.go")?.replace(/\+/g, " ") || "Ctrl K"}</kbd>
       </button>
 
       <div class="tb-controls" data-tauri-drag-region>
+        <Show when={updatePill()}>
+          {(pill) => (
+            <button
+              class={`tb-update-pill tone-${pill().tone}`}
+              data-tooltip={pill().tip}
+              aria-label={pill().tip}
+              onClick={() => ui.openSettings("updates")}
+            >
+              <Show when={pill().spin} fallback={<span class="tb-update-dot" aria-hidden="true" />}>
+                <span class="tb-update-spin" aria-hidden="true" />
+              </Show>
+              <span>{pill().label}</span>
+            </button>
+          )}
+        </Show>
         <Show when={isMac() && macSide() === "right"}>
           <TrafficLights right />
         </Show>

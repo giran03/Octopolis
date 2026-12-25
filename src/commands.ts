@@ -72,7 +72,7 @@ export const COMMANDS: readonly Command[] = [
   { id: "nav.up", title: "Go to parent folder", category: "Navigate", keys: ["alt+arrowup", "backspace"], vimKeys: ["h"], run: withTab((t) => t.up()) },
   { id: "nav.refresh", title: "Refresh", category: "Navigate", keys: ["f5", "ctrl+r"], run: withTab((t) => void t.refresh()) },
   { id: "nav.editPath", title: "Edit path", category: "Navigate", keys: ["ctrl+l"], global: true, run: () => ui.requestFocus(workspace.activePaneId(), "path") },
-  { id: "palette.go", title: "Go to folder…", category: "Navigate", keys: ["ctrl+p"], global: true, run: () => ui.openPalette("go") },
+  { id: "palette.go", title: "Go to folder…", category: "Navigate", keys: ["ctrl+k"], global: true, run: () => ui.openPalette("go") },
 
   // File
   { id: "file.open", title: "Open", category: "File", keys: ["enter"], vimKeys: ["l"], run: withTab(A.openSelection) },
@@ -224,7 +224,7 @@ export const COMMANDS: readonly Command[] = [
   // App
   { id: "palette.commands", title: "Show all commands", category: "App", keys: ["ctrl+shift+p"], global: true, run: () => ui.openPalette("commands") },
   { id: "app.guide", title: "Open the Octopolis guide", category: "App", keys: ["f1"], global: true, run: () => void guide.open() },
-  { id: "app.shortcuts", title: "Keyboard shortcuts", category: "App", keys: ["ctrl+k ctrl+s"], global: true, run: () => ui.openSettings("shortcuts") },
+  { id: "app.shortcuts", title: "Keyboard shortcuts", category: "App", keys: ["ctrl+/"], global: true, run: () => ui.openSettings("shortcuts") },
   { id: "app.vim", title: "Toggle Vim keys (h j k l, gg, G, yy, dd, p, v)", category: "App", run: () => {
       settings.toggleVim();
       ui.setVisual(false);

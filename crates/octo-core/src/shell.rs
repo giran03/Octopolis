@@ -25,6 +25,41 @@ pub struct Drive {
     pub free_bytes: u64,
 }
 
+/// A plugged-in Windows Portable Device (MTP/PTP smartphone, tablet, camera)
+/// exposed under "This PC" without a drive letter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortableDevice {
+    pub name: String,
+    /// Shell parsing name such as `::{20D04FE0-...}\\\?\usb#...`.
+    pub parsing_name: String,
+}
+
+/// Lists plugged-in portable devices (smartphones, cameras, tablets) that do
+/// not have a drive letter.
+pub fn list_portable_devices() -> Vec<PortableDevice> {
+    imp::list_portable_devices()
+}
+
+/// Opens a portable device in File Explorer using its Shell parsing name.
+pub fn open_portable_device(parsing_name: &str) -> Result<()> {
+    if !is_portable_device_parsing_name(parsing_name) {
+        return Err(Error::io(Path::new(parsing_name), std::io::Error::other("invalid portable device path")));
+    }
+    // Pause the optional Explorer catcher so the user actually gets the device window.
+    crate::explorer_catch::pause(std::time::Duration::from_secs(10));
+    std::process::Command::new(explorer_exe())
+        .arg(parsing_name)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| Error::io(Path::new(parsing_name), e))
+}
+
+/// Returns true when a Shell parsing name belongs to a WPD/MTP/PTP device under This PC.
+pub(crate) fn is_portable_device_parsing_name(parsing_name: &str) -> bool {
+    let lower = parsing_name.to_ascii_lowercase();
+    lower.contains(r"\\?\") && (lower.contains("usb#") || lower.contains("wpdbusenum") || lower.contains("{6ac27878") || lower.contains("{f33fdc04"))
+}
+
 /// Opens a file with its associated app, or a folder in its default handler.
 pub fn open_path(path: &Path) -> Result<()> {
     imp::open_verb(path, "open")
@@ -506,6 +541,97 @@ mod imp {
         })
     }
 
+    pub fn list_portable_devices() -> Vec<super::PortableDevice> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+        use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
+        use windows::Win32::UI::Shell::{
+            FOLDERID_ComputerFolder, IShellFolder, SHCONTF_FOLDERS,
+            SHGDN_FORPARSING, SHGDN_NORMAL, SHGetDesktopFolder, SHGetKnownFolderIDList, StrRetToStrW,
+        };
+        use windows::core::PWSTR;
+
+        const SFGAO_FOLDER: u32 = 0x2000_0000;
+        const SFGAO_FILESYSTEM: u32 = 0x4000_0000;
+
+        struct Com(bool);
+        impl Drop for Com {
+            fn drop(&mut self) {
+                if self.0 {
+                    // SAFETY: balanced against CoInitializeEx below.
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        fn strret_to_string(sr: &mut STRRET) -> String {
+            let mut ptr = PWSTR::null();
+            // SAFETY: StrRetToStrW allocates a CoTaskMem buffer which we free below.
+            if unsafe { StrRetToStrW(sr, None, &mut ptr) }.is_ok() && !ptr.is_null() {
+                let s = unsafe { ptr.to_string() }.unwrap_or_default();
+                unsafe { CoTaskMemFree(Some(ptr.0 as *const _)) };
+                s
+            } else {
+                String::new()
+            }
+        }
+
+        let mut out = Vec::new();
+        // SAFETY: STA COM initialization for Shell namespace enumeration.
+        let _com = Com(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+
+        let Ok(computer_pidl) = (unsafe { SHGetKnownFolderIDList(&FOLDERID_ComputerFolder, Default::default(), None) }) else {
+            return out;
+        };
+
+        let enumerate = (|| {
+            let desktop: IShellFolder = unsafe { SHGetDesktopFolder() }.ok()?;
+            let computer: IShellFolder = unsafe { desktop.BindToObject(computer_pidl, None) }.ok()?;
+            let mut enum_id = None;
+            if unsafe { computer.EnumObjects(HWND::default(), SHCONTF_FOLDERS.0 as u32, &mut enum_id) }.is_err() {
+                return None;
+            }
+            let enum_id = enum_id?;
+
+            loop {
+                let mut child: [*mut ITEMIDLIST; 1] = [std::ptr::null_mut()];
+                let mut fetched = 0u32;
+                let hr = unsafe { enum_id.Next(&mut child, Some(&mut fetched)) };
+                if hr.is_err() || fetched == 0 || child[0].is_null() {
+                    break;
+                }
+                let item_pidl = child[0];
+                let mut attrs: u32 = SFGAO_FILESYSTEM | SFGAO_FOLDER;
+                let items = [item_pidl as *const ITEMIDLIST];
+                let _ = unsafe { computer.GetAttributesOf(&items, &mut attrs) };
+
+                // Skip normal drive letters (already listed by `list_drives`).
+                if (attrs & SFGAO_FOLDER) != 0 && (attrs & SFGAO_FILESYSTEM) == 0 {
+                    let mut parsing_sr = STRRET::default();
+                    if unsafe { computer.GetDisplayNameOf(item_pidl, SHGDN_FORPARSING, &mut parsing_sr) }.is_ok() {
+                        let parsing_name = strret_to_string(&mut parsing_sr);
+                        if super::is_portable_device_parsing_name(&parsing_name) {
+                            let mut name_sr = STRRET::default();
+                            if unsafe { computer.GetDisplayNameOf(item_pidl, SHGDN_NORMAL, &mut name_sr) }.is_ok() {
+                                let name = strret_to_string(&mut name_sr);
+                                if !name.is_empty() {
+                                    out.push(super::PortableDevice { name, parsing_name });
+                                }
+                            }
+                        }
+                    }
+                }
+                // SAFETY: PIDL was allocated by IEnumIDList::Next.
+                unsafe { CoTaskMemFree(Some(item_pidl as *const _)) };
+            }
+            Some(())
+        })();
+        let _ = enumerate;
+        // SAFETY: PIDL was allocated by SHGetKnownFolderIDList.
+        unsafe { CoTaskMemFree(Some(computer_pidl as *const _)) };
+        out
+    }
+
     fn describe(root: String) -> Drive {
         let root_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
         let root_p = PCWSTR(root_w.as_ptr());
@@ -582,10 +708,26 @@ mod imp {
             free_bytes: 0,
         }]
     }
+
+    pub fn list_portable_devices() -> Vec<super::PortableDevice> {
+        Vec::new()
+    }
 }
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn recognizes_portable_device_parsing_names() {
+        assert!(super::is_portable_device_parsing_name(
+            r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_18d1&pid_4ee1#abc#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        assert!(super::is_portable_device_parsing_name(
+            r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\swd#wpdbusenum#_??_usb#vid_04e8#{f33fdc04-d1ac-4e8e-9a30-19bbd4b108ae}"
+        ));
+        assert!(!super::is_portable_device_parsing_name(r"C:\"));
+        assert!(!super::is_portable_device_parsing_name(r"::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
+    }
+
     #[test]
     fn lists_at_least_the_system_drive() {
         let drives = super::list_drives();

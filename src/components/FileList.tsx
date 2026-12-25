@@ -450,7 +450,9 @@ export function FileList(props: { tab: TabModel; active: boolean; onReady: (h: L
         }}
         onContextMenu={(e) => contextRow(e, null)}
         onDragOver={(e) => dragOver(e, "list")}
-        onDragLeave={(e) => e.currentTarget === e.target && setDropTarget(null)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(null);
+        }}
         onDrop={drop}
       >
         <div class="rows" style={{ height: `${view().length * rowHeight()}px` }}>

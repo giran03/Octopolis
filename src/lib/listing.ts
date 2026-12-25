@@ -51,7 +51,22 @@ export function emptyListing(path: string): Listing {
 }
 
 /** Appends one batch to the builder. Returns true for the final batch. */
-export function decodeBatch(buffer: ArrayBuffer, into: ListingBuilder): boolean {
+/** Normalizes an IPC binary payload (`ArrayBuffer`, typed array view, or `number[]`) into a clean `ArrayBuffer`. */
+function toArrayBuffer(input: ArrayBuffer | ArrayBufferView | readonly number[]): ArrayBuffer {
+  if (input instanceof ArrayBuffer) return input;
+  if (ArrayBuffer.isView(input)) {
+    return input.byteOffset === 0 && input.byteLength === input.buffer.byteLength && input.buffer instanceof ArrayBuffer
+      ? input.buffer
+      : (input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength) as ArrayBuffer);
+  }
+  if (Array.isArray(input)) {
+    return Uint8Array.from(input).buffer;
+  }
+  throw new Error("listing batch has unexpected payload format");
+}
+
+export function decodeBatch(input: ArrayBuffer | ArrayBufferView | readonly number[], into: ListingBuilder): boolean {
+  const buffer = toArrayBuffer(input);
   const view = new DataView(buffer);
   if (buffer.byteLength < HEADER_LEN) throw new Error("listing batch is truncated");
   const count = view.getUint32(0, true);

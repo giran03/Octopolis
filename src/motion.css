@@ -398,10 +398,14 @@
 [data-ui="checkbox"]:hover input:not(:disabled) + [data-ui-part="indicator"] {
   border-color: var(--accent);
 }
-[data-ui="checkbox"] input:checked + [data-ui-part="indicator"],
-[data-ui="checkbox"] input:indeterminate + [data-ui-part="indicator"] {
+[data-ui="checkbox"] input:checked + [data-ui-part="indicator"] {
   background: var(--accent);
   border-color: var(--accent);
+}
+[data-ui="checkbox"] input:indeterminate + [data-ui-part="indicator"] {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #111;
 }
 [data-ui="checkbox"] input:disabled + [data-ui-part="indicator"] {
   opacity: 0.45;

@@ -302,6 +302,12 @@ function TabStrip(props: { pane: PaneModel }) {
     <div
       class="tabstrip"
       role="tablist"
+      onWheel={(e) => {
+        if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          e.currentTarget.scrollLeft += e.deltaY;
+        }
+      }}
       onDragLeave={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         if (e.clientX <= r.left || e.clientX >= r.right || e.clientY <= r.top || e.clientY >= r.bottom) setSlot(null);

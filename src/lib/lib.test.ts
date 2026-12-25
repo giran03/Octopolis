@@ -59,6 +59,21 @@ describe("listing decoder", () => {
     const buf = encode([{ name: "abc" }]);
     expect(() => decodeBatch(buf.slice(0, buf.byteLength - 2), createBuilder("x"))).toThrow(/truncated/);
   });
+
+  it("handles Uint8Array views and number[] IPC fallbacks without DataView errors", () => {
+    const raw = encode([{ name: "photo.jpg", size: 123, mtime: 1_700_000_000_000 }]);
+    const padded = new Uint8Array(raw.byteLength + 4);
+    padded.set(new Uint8Array(raw), 2);
+    const view = padded.subarray(2, 2 + raw.byteLength);
+
+    const b1 = createBuilder("C:\\Pictures");
+    expect(decodeBatch(view, b1)).toBe(true);
+    expect(snapshot(b1).names).toEqual(["photo.jpg"]);
+
+    const b2 = createBuilder("C:\\Pictures");
+    expect(decodeBatch(Array.from(new Uint8Array(raw)), b2)).toBe(true);
+    expect(snapshot(b2).names).toEqual(["photo.jpg"]);
+  });
 });
 
 describe("buildView", () => {

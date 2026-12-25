@@ -15,7 +15,7 @@ interface Step {
 
 const STEPS: readonly Step[] = [
   { icon: "vertical_split", title: "Work in tabs and split panes", lines: ["Ctrl+T opens a tab, Ctrl+\\ splits the pane. Drag items between panes to copy or move them.", "Middle-click a folder to open it in a new tab."] },
-  { icon: "search", title: "Find things fast", lines: ["Ctrl+P jumps to a folder you use, Ctrl+Shift+P runs any command.", "Ctrl+Shift+F searches subfolders as you type, with filters like ext:pdf and size:>100mb."] },
+  { icon: "search", title: "Find things fast", lines: ["Ctrl+K jumps to a folder you use, Ctrl+Shift+P runs any command.", "Ctrl+Shift+F searches subfolders as you type, with filters like ext:pdf and size:>100mb."] },
   { icon: "inventory_2", title: "Keep it tidy", lines: ["The shelf collects files from many folders. Tags label them. Duplicates and Free up space (the mop in the sidebar) show what you can delete safely."] },
 ];
 

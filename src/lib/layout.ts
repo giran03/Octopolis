@@ -104,6 +104,22 @@ export function resizeSplit(root: LayoutNode, path: readonly number[], index: nu
   return { ...root, sizes };
 }
 
+/** Centers the divider between children `index` and `index + 1` of the split at `path`. */
+export function centerSplit(root: LayoutNode, path: readonly number[], index: number): LayoutNode {
+  if (path.length > 0) {
+    if (root.kind === "leaf") return root;
+    const [head, ...tail] = path;
+    return {
+      ...root,
+      children: root.children.map((c, i) => (i === head ? centerSplit(c, tail, index) : c)),
+    };
+  }
+  if (root.kind === "leaf" || index < 0 || index >= root.children.length - 1) return root;
+  const half = (root.sizes[index] + root.sizes[index + 1]) / 2;
+  const sizes = root.sizes.map((s, i) => (i === index || i === index + 1 ? half : s));
+  return { ...root, sizes };
+}
+
 /** A rectangle as fractions (0 to 1) of the whole pane area. */
 export interface Rect {
   readonly x: number;

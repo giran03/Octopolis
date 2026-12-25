@@ -109,7 +109,20 @@ export function PaneTree(props: { node: LayoutNode }) {
       <For each={dividerKeys()}>
         {(key) => (
           <Show when={spec(key)}>
-            {(d) => <div class="pane-divider" classList={{ "pane-divider-h": d().dir === "row", "pane-divider-v": d().dir === "column" }} style={dividerStyle(d())} role="separator" onPointerDown={(e) => startDrag(e, key)} />}
+            {(d) => (
+              <div
+                class="pane-divider"
+                classList={{ "pane-divider-h": d().dir === "row", "pane-divider-v": d().dir === "column" }}
+                style={dividerStyle(d())}
+                role="separator"
+                title="Drag to resize · Double-click to center"
+                onPointerDown={(e) => startDrag(e, key)}
+                onDblClick={(e) => {
+                  e.preventDefault();
+                  workspace.centerDivider(d().path, d().index);
+                }}
+              />
+            )}
           </Show>
         )}
       </For>

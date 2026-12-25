@@ -206,6 +206,8 @@ export interface Preview {
 }
 
 export const previewFile = (path: string) => invoke<Preview>("preview_file", { path });
+/** Registers an HTML file's folder with the read-only `octopreview` protocol and returns its URL. */
+export const previewUrl = (path: string) => invoke<string>("preview_url", { path });
 /** Opens a file in `editor`, or the file type's editor (Notepad if it has none). Never runs the file. */
 export const openInEditor = (path: string, editor: string | null) => invoke<void>("open_in_editor", { path, editor });
 /** Opens a terminal window (Windows Terminal when installed) in a folder. */
@@ -401,6 +403,13 @@ export interface Drive {
 }
 export const listDrives = () => invoke<Drive[]>("list_drives");
 
+export interface PortableDevice {
+  name: string;
+  parsingName: string;
+}
+export const listPortableDevices = () => invoke<PortableDevice[]>("list_portable_devices");
+export const openPortableDevice = (parsingName: string) => invoke<void>("open_portable_device", { parsingName });
+
 export interface KnownFolder {
   id: string;
   label: string;
@@ -531,6 +540,7 @@ export const setSummon = (mode: SummonKey) => invoke<void>("set_summon", { mode 
 export type WindowCorners = "system" | "square" | "small" | "rounded";
 /** Sets the main window's corner rounding preference on Windows 11. */
 export const setWindowCorners = (mode: WindowCorners) => invoke<void>("set_window_corners", { mode });
+export const setDisableRtss = (on: boolean) => invoke<void>("set_disable_rtss", { on });
 /** Runs a filled-in custom action command from `cwd`, hidden or in a new console. */
 /** Runs a custom action's finished command line. Hidden runs that are waited for return the exit code. */
 export const runCustomAction = (command: string, cwd: string, console: boolean, shell: string, elevate: boolean, wait: boolean) => invoke<number | null>("run_custom_action", { command, cwd, console, shell, elevate, wait });
@@ -646,6 +656,13 @@ export const setAppIcon = (rgba: Uint8ClampedArray | Uint8Array, width: number, 
     headers: { width: String(width), height: String(height) },
   });
 
+export interface ProjectArtifact {
+  project: string;
+  kind: string;
+  path: string;
+  bytes: number;
+  files: number;
+}
 export interface SystemCleanupCategory {
   id: string;
   label: string;
@@ -658,6 +675,7 @@ export interface SystemCleanupCategory {
   folders: string[];
   /** An action whose size can't be known in advance. */
   action: boolean;
+  projects?: ProjectArtifact[];
 }
 export interface SystemCleanupResult {
   freedBytes: number;
@@ -668,8 +686,9 @@ export interface SystemCleanupResult {
 /** Sizes the caches and leftovers that can be cleaned. Nothing is deleted. */
 export const systemCleanupScan = () => invoke<SystemCleanupCategory[]>("system_cleanup_scan");
 export const systemCleanupCancel = () => invoke<void>("system_cleanup_cancel");
-/** Cleans the categories with these ids. Windows items ask for administrator rights. */
-export const systemCleanupRun = (ids: string[]) => invoke<SystemCleanupResult>("system_cleanup_run", { ids });
+/** Cleans the categories with these ids (and optional specific project artifact paths). */
+export const systemCleanupRun = (ids: string[], projectPaths?: string[]) =>
+  invoke<SystemCleanupResult>("system_cleanup_run", { ids, projectPaths: projectPaths ?? [] });
 export interface RuleMatch {
   path: string;
   size: number;

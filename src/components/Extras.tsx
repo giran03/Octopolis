@@ -154,7 +154,7 @@ export function GridThumb(props: { path: string; modified: number; virtual: bool
           {(u) => <img src={u()} alt="" draggable={false} />}
         </Show>
       }>
-        {(e) => <span class="grid-fallback"><FolderEmoji emoji={e()} size={Math.round(iconPx() * 1.1)} /></span>}
+        {(e) => <span class="grid-fallback"><FolderEmoji emoji={e()} size={Math.max(16, Math.round(props.size * 0.78))} /></span>}
       </Show>
     </div>
   );

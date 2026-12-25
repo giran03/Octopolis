@@ -20,6 +20,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: "tab:advanced", tab: "advanced", tabLabel: "Advanced", title: "Settings: Advanced", keywords: "advanced explorer context menu default file manager logs diagnostics", icon: "settings", isTab: true },
   { id: "tab:updates", tab: "updates", tabLabel: "Updates", title: "Settings: Updates", keywords: "updates version release automatic check", icon: "sync", isTab: true },
   { id: "tab:about", tab: "about", tabLabel: "About", title: "Settings: About", keywords: "about privacy license data folder support github", icon: "info", isTab: true },
+  ...(import.meta.env.DEV ? [{ id: "tab:dev", tab: "dev" as const, tabLabel: "Dev", title: "Settings: Dev", keywords: "dev debug simulate update ready failed toast diagnostics", icon: "terminal", isTab: true }] : []),
 
   // General
   { id: "set:startup", tab: "general", tabLabel: "General", title: "Open Octopolis in", rowLabel: "Open Octopolis in", keywords: "startup start folder home last session", icon: "tune" },
